@@ -123,6 +123,38 @@ div.stButton > button[kind="primary"]:hover {{ background:#1F6970; border-color:
 div[data-testid="stDataFrame"] {{ border:1px solid {BORDER}; border-radius:8px; }}
 div[data-testid="stVerticalBlockBorderWrapper"] {{ background:{CARD}; }}
 div[data-testid="stTabs"] button p {{ font-weight:600; }}
+/* Data Import */
+.imp-scope {{ display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:14px; background:{CARD};
+  border:1px solid {BORDER}; border-radius:10px; padding:14px 16px; margin: 0.4rem 0 0.8rem 0; }}
+@media (max-width: 900px) {{ .imp-scope {{ grid-template-columns: repeat(2, minmax(0,1fr)); }} }}
+.imp-scope .lbl {{ font-size:0.68rem; color:{MUTED}; text-transform:uppercase; letter-spacing:0.05em; font-weight:650; }}
+.imp-scope .fld {{ border:1px solid {BORDER}; border-radius:7px; padding:7px 10px; margin-top:5px; font-size:0.9rem;
+  color:{TEXT}; background:#FBFCFD; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+.imp-scope .hint {{ font-size:0.72rem; color:{MUTED}; margin-top:3px; min-height:1em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
+.imp-ready {{ background:{CARD}; border:1px solid {BORDER}; border-radius:10px; padding:12px 16px 14px 16px; margin-bottom:1rem; }}
+.imp-ready .top {{ display:flex; justify-content:space-between; align-items:baseline; gap:12px; font-size:0.95rem; color:{TEXT}; }}
+.imp-ready .bar {{ height:7px; background:#E5E9EF; border-radius:999px; margin-top:10px; overflow:hidden; }}
+.imp-ready .bar div {{ height:100%; background:{TEAL}; border-radius:999px; }}
+.pill {{ display:inline-block; padding:2px 9px; border-radius:999px; font-size:0.74rem; font-weight:650; white-space:nowrap; }}
+.pill.ok {{ background:#E8F4EF; color:{GREEN}; }}
+.pill.warn {{ background:#FBF0DC; color:#8A5A00; }}
+.pill.bad {{ background:#FBEAEA; color:{RED}; }}
+.pill.off {{ background:#EEF1F5; color:{MUTED}; }}
+.imp-card-head {{ display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:6px; }}
+.imp-card-head b {{ font-size:1rem; color:{TEXT}; }}
+.imp-file {{ display:flex; gap:12px; align-items:center; background:#F5F7FA; border-radius:8px; padding:10px 12px; }}
+.imp-file .ico {{ color:{MUTED}; font-size:1.1rem; }}
+.imp-file b {{ font-size:0.9rem; color:{TEXT}; }}
+section[data-testid="stFileUploaderDropzone"] {{ border:1.5px dashed #B8C2CF; background:#FBFCFD; border-radius:8px; }}
+.imp-note {{ font-size:0.8rem; color:#8A5A00; margin-top:6px; }}
+.imp-sys-title {{ display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-top:0.6rem; }}
+.imp-sys-head {{ display:grid; grid-template-columns: 3fr 1fr 1.6fr 2fr 2.2fr; gap:1rem; font-size:0.7rem; color:{MUTED};
+  text-transform:uppercase; letter-spacing:0.05em; font-weight:650; padding-bottom:8px; border-bottom:1px solid {BORDER}; }}
+.imp-sys-head .r, .imp-num {{ text-align:right; font-variant-numeric: tabular-nums; }}
+.imp-src b {{ font-size:0.9rem; color:{TEXT}; font-weight:600; }}
+.imp-runmsg {{ display:flex; gap:10px; align-items:center; font-size:0.88rem; color:{TEXT}; }}
+.imp-runmsg span {{ font-weight:700; }}
+.imp-runmsg.ok span {{ color:{GREEN}; }} .imp-runmsg.warn span {{ color:#8A5A00; }} .imp-runmsg.bad span {{ color:{RED}; }}
 </style>
 """
 

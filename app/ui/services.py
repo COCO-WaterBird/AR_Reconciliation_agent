@@ -126,6 +126,76 @@ def check_structured(kind: str, name: str, data: bytes):
     return inputs.sources[0] if inputs.sources else {}, inputs.issues
 
 
+@dataclass
+class StructuredCheck:
+    kind: str
+    name: str
+    rows: int = 0
+    used: int = 0
+    status: str = "Invalid"
+    issues: list[dict] = field(default_factory=list)
+    frame: pd.DataFrame = field(default_factory=pd.DataFrame)
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def structured_detail(kind: str, name: str, data: bytes) -> StructuredCheck:
+    """Validate one structured input with the engine's loader and keep the rows it will use."""
+    from ar_reconciliation.enrichment import load_inputs
+
+    keyword = {"Customer Master": "customer_master", "Contract Schedule": "contracts",
+               "Remittance Advice": "remittances"}[kind]
+    inputs = load_inputs(**{keyword: data}, labels={kind: name})
+    source = inputs.sources[0] if inputs.sources else {}
+    frame = {"customer_master": inputs.customers, "contracts": inputs.contracts,
+             "remittances": inputs.remittances}[keyword]
+    frame = frame.drop(columns=[c for c in frame.columns if str(c).endswith("_cents")]) if frame is not None else pd.DataFrame()
+    return StructuredCheck(kind, name, int(source.get("Rows", 0)), int(source.get("Rows Used", 0)),
+                           source.get("Status", "Invalid"), list(inputs.issues), frame)
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def import_scope(bank: bytes | None, ar: bytes | None) -> dict[str, Any]:
+    """What the files cover: receipt period, bank accounts, business units, currencies (read-only facts)."""
+    scope: dict[str, Any] = {"period": None, "accounts": [], "units": [], "currencies": {}}
+    if bank:
+        try:
+            frame = pd.read_excel(io.BytesIO(bank), sheet_name=BANK_SHEET)
+            if "Value Date" in frame.columns:
+                dates = pd.to_datetime(frame["Value Date"], errors="coerce").dropna()
+                if not dates.empty:
+                    scope["period"] = (dates.min().date(), dates.max().date())
+            if "Bank Account" in frame.columns:
+                scope["accounts"] = sorted(frame["Bank Account"].dropna().astype(str).unique())
+            if "Currency" in frame.columns:
+                scope["currencies"] = {str(k): int(v) for k, v in frame["Currency"].dropna().astype(str).value_counts().items()}
+        except Exception:  # noqa: BLE001 - the file check reports unreadable files
+            pass
+    if ar:
+        try:
+            frame = pd.read_excel(io.BytesIO(ar), sheet_name=AR_SHEET)
+            if "Business Unit" in frame.columns:
+                scope["units"] = sorted(frame["Business Unit"].dropna().astype(str).unique())
+        except Exception:  # noqa: BLE001
+            pass
+    return scope
+
+
+def mailbox_summary() -> tuple[int, str]:
+    """Emails in the session's document store and the last sync time (UTC, ISO), if any."""
+    import json
+
+    doc_store = store()
+    emails = sum(1 for d in doc_store.documents() if d.kind == "email")
+    state_file = doc_store.root / "mail_state.json"
+    last = ""
+    if state_file.exists():
+        try:
+            last = json.loads(state_file.read_text(encoding="utf-8")).get("last_sync", "")
+        except ValueError:
+            last = ""
+    return emails, last
+
+
 def run(bank: tuple[str, bytes] | None, ar: tuple[str, bytes] | None, source: str,
         structured: dict[str, tuple[str, bytes]] | None = None) -> tuple[bool, str]:
     """Run the deterministic engine once into the session workspace."""
