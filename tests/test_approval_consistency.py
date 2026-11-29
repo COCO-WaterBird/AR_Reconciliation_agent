@@ -47,7 +47,7 @@ def _approve_and_apply(result, evidence):
 
 def _rerun(tmp_path, result):
     run_reconciliation(bank_path=tmp_path / "bank.xlsx", ar_path=tmp_path / "ar.xlsx",
-                       output_path=result, verbose=False)
+                       output_path=result, verbose=False, evidence_dir=tmp_path / "evidence")
 
 
 class TestRunApproveApplyRerun:
@@ -63,32 +63,33 @@ class TestRunApproveApplyRerun:
         assert _cents(_bank_row(result, TXN)["AR Applied Amount Total"]) == 130000
         assert _cents(_ar_row(result, "INV-1001")["Applied Amount"]) == 100000
 
-        # Full engine re-run on the same files: the engine recomputes every
-        # allocation from source, so the approved application is no longer in
-        # the result.  The decision survives, "Applied" does not.
+        # Full engine re-run on the same files: a new result version of the same
+        # batch.  The application already in force is carried forward, so the
+        # balances, the status and the audit trail agree - and nothing is doubled.
         _rerun(tmp_path, result)
         assert read_batch_id(result) == batch
+        summary = dict(zip(*[pd.read_excel(result, sheet_name="Summary")[c] for c in ("Metric", "Value")]))
+        assert int(summary["Result Version"]) == 2 and int(summary["Applications carried forward"]) == 1
         row = _review(result)
-        assert row["Approval"] == "APPROVE" and row["Applied To AR"] == "No"
-        assert _cents(_bank_row(result, TXN)["AR Applied Amount Total"]) == 0
-        assert _cents(_ar_row(result, "INV-1001")["Applied Amount"]) == 0
-        assert _status(result) == "Approved - Not Yet Applied"
-
-        # Re-analysis of the same batch and proposal keeps the approval (and
-        # does not resurrect "Applied"); applying it again posts it once.
-        run_analysis(result, evidence_dir=evidence)
-        row = _review(result)
-        assert row["Approval"] == "APPROVE" and row["Applied To AR"] == "No"
-        outcome = apply_decisions(result, evidence_dir=evidence)
-        assert outcome.applied_count == 1 and outcome.controls.balanced
+        assert row["Approval"] == "APPROVE" and row["Applied To AR"] == "Yes"
         assert _status(result) == "Approved"
         assert _cents(_bank_row(result, TXN)["AR Applied Amount Total"]) == 130000
         assert _cents(_ar_row(result, "INV-1001")["Applied Amount"]) == 100000
         assert _cents(_ar_row(result, "INV-1002")["Applied Amount"]) == 30000
 
-        # History is kept: both applications are in the approval records.
+        # Applying again (or re-analysing) changes nothing.
+        run_analysis(result, evidence_dir=evidence)
+        outcome = apply_decisions(result, evidence_dir=evidence)
+        assert outcome.applied_count == 0 and outcome.controls.balanced
+        assert _cents(_ar_row(result, "INV-1001")["Applied Amount"]) == 100000
+
+        # One application in force; the re-run is a carry-forward event of it.
         records = pd.read_excel(result, sheet_name="Approval Records")
-        assert (records.loc[records["Bank Transaction ID"] == TXN, "Outcome"] == "Applied").sum() == 2
+        mine = records[records["Bank Transaction ID"] == TXN]
+        assert (mine["Outcome"] == "Applied").sum() == 1
+        assert (mine["Outcome"] == "Carried forward").sum() == 1
+        assert mine.loc[mine["Outcome"] == "Applied", "Application ID"].iloc[0] == \
+            mine.loc[mine["Outcome"] == "Carried forward", "Application ID"].iloc[0]
 
     def test_reanalysis_after_apply_keeps_the_applied_row(self, workspace):
         result, evidence = workspace

@@ -320,7 +320,9 @@ def test_summary_sheet_reports_the_control_difference(reconciled):
     summary = reconciled["Summary"]
     metrics = dict(zip(summary["Metric"], summary["Value"]))
 
-    assert float(metrics["Reconciled control difference"]) == 0.0
-    assert float(metrics["Reconciled AR applied amount"]) == float(
-        metrics["Reconciled bank applied amount"]
-    )
+    # Per currency only: amounts in different currencies are never totalled.
+    for currency in ("USD", "CAD", "EUR"):
+        assert float(metrics[f"{currency} cash control difference"]) == 0.0
+        assert float(metrics[f"{currency} bank vs AR applied difference"]) == 0.0
+        assert float(metrics[f"{currency} AR roll-forward difference"]) == 0.0
+    assert "Reconciled AR applied amount" not in metrics

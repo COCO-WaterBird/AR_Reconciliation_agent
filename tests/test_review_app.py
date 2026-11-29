@@ -61,16 +61,30 @@ def test_enriched_demo_comparison_and_deduction_review(monkeypatch):
     text = " ".join(m.value for m in at.markdown)
     assert "100.0% (11/11)" in text and "45.5% (5/11)" in text
 
+    def key(prefix, deduction):
+        return next(b for b in at.button if b.key == f"{prefix}_{deduction}")
+
+    wht, promo = "DED-BTRX-000158-INV-900175", "DED-BTRX-000194-INV-900194"
+    # AR Analyst submits both deductions; an Analyst has no Approve button.
+    for txn, deduction in (("BTRX-000158", wht), ("BTRX-000194", promo)):
+        at.session_state["selected_txn"] = txn
+        at.switch_page("views/investigation.py").run()
+        assert not any(b.key == f"ded_ok_{deduction}" for b in at.button)
+        key("ded_submit", deduction).click().run()
+        assert not at.exception
+
+    # A different Finance Approver authorizes: PROMO stays blocked by the contract.
+    at.session_state["reviewer"] = "F. Approver"
+    at.session_state["role"] = "Finance Approver"
     at.session_state["selected_txn"] = "BTRX-000194"
     at.switch_page("views/investigation.py").run()
-    assert not at.exception
-    assert next(b for b in at.button if b.key == "ded_ok_DED-BTRX-000194-INV-900194").disabled  # Unauthorized
-
+    assert key("ded_ok", promo).disabled  # contract-unauthorized
     at.session_state["selected_txn"] = "BTRX-000158"
     at.switch_page("views/investigation.py").run()
-    next(b for b in at.button if b.key == "ded_ok_DED-BTRX-000158-INV-900175").click().run()
+    at.text_input(key=f"ded_reason_{wht}").set_value("Within contract limit").run()
+    key("ded_ok", wht).click().run()
     assert not at.exception
-    next(b for b in at.button if b.key == "ded_apply_DED-BTRX-000158-INV-900175").click().run()
+    key("ded_apply", wht).click().run()
     assert not at.exception
 
     result = next(p for p in Path(at.session_state["workspace"]).glob("*.xlsx") if "baseline" not in p.name)

@@ -169,6 +169,7 @@ def apply_approved_recommendations(
     records: list[dict[str, Any]] | None = None,
     audit: list[dict[str, Any]] | None = None,
     batch: str | None = None,
+    cash_only: set[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, list[dict[str, Any]]]:
     """
     Apply the recommendations a human approved in the review sheet.
@@ -246,19 +247,9 @@ def apply_approved_recommendations(
             "Processed At": _now_iso(),
         })
 
-    for index, row in review_df.loc[decisions.isin({"REJECT", "MORE_EVIDENCE"})].iterrows():
-        # These decisions change nothing, so they are not part of the apply
-        # log; they are kept as approval records.
-        if decisions[index] == "REJECT":
-            detail = "Rejected by the reviewer; nothing was applied and the receipt stays in review."
-            approval_record(row, "REJECT", "Not applied", detail)
-        else:
-            detail = (
-                "The reviewer requested more evidence; nothing was applied and the receipt "
-                "stays in review."
-            )
-            approval_record(row, "MORE_EVIDENCE", "More evidence requested", detail)
-
+    # REJECT, MORE_EVIDENCE and SUBMIT change nothing financially.  They are
+    # recorded once, as decision events, when the reviewer saves them
+    # (workflow.record_decision) - applying never records them again.
     approved = review_df.loc[decisions == "APPROVE"]
 
     if approved.empty:
@@ -295,6 +286,14 @@ def apply_approved_recommendations(
             record(txn_id, "Rejected", f"Approval no longer valid: {reason}")
             approval_record(row, "APPROVE", "Re-approval required", reason)
             continue
+        cash_only_note = ""
+        if cash_only and txn_key in cash_only and normalize_text(row.get(REVIEW_ADJUSTMENTS_COL, "")):
+            # The non-cash part is not independently authorized (maker-checker):
+            # apply the supported cash only; the adjustment stays open.
+            row = row.copy()
+            row[REVIEW_ADJUSTMENTS_COL] = ""
+            cash_only_note = (" Non-cash adjustment not applied: it is not independently authorized by a Finance "
+                              "Approver; only the cash part was applied and the balance stays open.")
 
         if normalize_text(row.get(REVIEW_ALLOCATIONS_COL, "")):
             log_start = len(log)
@@ -303,6 +302,8 @@ def apply_approved_recommendations(
                 evidence_store, record, audit, reviewer,
             )
             entries = log[log_start:]
+            if cash_only_note and entries and entries[-1]["Outcome"] == "Applied":
+                entries[-1]["Detail"] += cash_only_note
             outcome = entries[-1]["Outcome"] if entries else "Rejected"
             approval_record(
                 row, "APPROVE",
@@ -1204,13 +1205,8 @@ def refresh_summary(
     """
     from ar_reconciliation.services.controls import summary_rows
 
-    m = cents_to_money
-    updates: dict[str, Any] = {
-        "Reconciled AR applied amount": m(controls.ar_applied_cents),
-        "Reconciled bank applied amount": m(controls.applied_cents),
-        "Reconciled control difference": m(controls.applied_difference_cents),
-    }
-    updates.update({metric: value for metric, value in summary_rows(controls)})
+    # Per-currency control lines only (no amount is totalled across currencies).
+    updates: dict[str, Any] = {metric: value for metric, value in summary_rows(controls)}
 
     summary = summary_df.copy()
     summary["Value"] = summary["Value"].astype(object)

@@ -58,6 +58,8 @@ REVIEW_STATUSES = (
     "Approved - Not Yet Applied",
     "Rejected",
     "More Evidence Requested",
+    "Submitted - Pending Authorization",
+    "Deduction Rejected - Dispute / Collection",
     "Not Required",
 )
 POSTING_STATUS = "Not Posted (ERP/GL Not Integrated)"
@@ -100,8 +102,35 @@ def _match_status(row: pd.Series) -> str:
     return "Unmatched"
 
 
+def _deduction_state(deductions: pd.DataFrame | None) -> dict[str, str]:
+    """Receipt key -> the review state its deductions require (open work only)."""
+    states: dict[str, str] = {}
+    if deductions is None or deductions.empty or "Bank Transaction ID" not in deductions.columns:
+        return states
+    for _, row in deductions.iterrows():
+        key = normalize_key(row.get("Bank Transaction ID"))
+        decision = text(row.get("Decision")).upper()
+        applied = text(row.get("Applied"))
+        if applied == "Yes":
+            continue
+        if decision == "REJECT" or applied == "Rejected":
+            state = "Deduction Rejected - Dispute / Collection"
+        elif decision == "APPROVE":
+            state = "Approved - Not Yet Applied"
+        elif decision == "SUBMIT":
+            state = "Submitted - Pending Authorization"
+        else:
+            state = "Pending Review"
+        # An undecided deduction outranks a later stage of another one.
+        rank = {"Pending Review": 0, "Submitted - Pending Authorization": 1, "Approved - Not Yet Applied": 2,
+                "Deduction Rejected - Dispute / Collection": 3}
+        if key not in states or rank[state] < rank[states[key]]:
+            states[key] = state
+    return states
+
+
 def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
-                     batch: str | None = None) -> pd.DataFrame:
+                     batch: str | None = None, deductions: pd.DataFrame | None = None) -> pd.DataFrame:
     """
     One row per bank receipt with its amounts (cents) and three statuses.
 
@@ -109,6 +138,7 @@ def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
     count a receipt twice.  ``batch`` is the current Batch ID (Summary sheet).
     """
     applied_now = applied_in_result(bank)
+    deduction_state = _deduction_state(deductions)
     reviews: dict[str, pd.Series] = {}
     if review is not None and not review.empty and "Bank Transaction ID" in review.columns:
         reviews = {normalize_key(r["Bank Transaction ID"]): r for _, r in review.iterrows()}
@@ -134,6 +164,12 @@ def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
             review_status = "Rejected"
         elif decision == "MORE_EVIDENCE":
             review_status = "More Evidence Requested"
+        elif decision == "SUBMIT":
+            review_status = "Submitted - Pending Authorization"
+        elif key in deduction_state:
+            # The cash may be fully applied while a deduction is still open: the
+            # invoice balance is not resolved, so the receipt is not "Not Required".
+            review_status = deduction_state[key]
         elif match == "Previously Reconciled":
             review_status = "Not Required"
         elif bank_status in _REVIEW_BANK_STATUSES or match in {"Unmatched", "Refund / Reversal"}:

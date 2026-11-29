@@ -211,6 +211,27 @@ actions[4].download_button("Export Queue (CSV)", csv_safe(display).to_csv(index=
 st.caption("Investigation proposes resolutions only. Nothing is approved or applied until a reviewer acts on each "
            "receipt, and the financial policy can block an approval.")
 
+# --- Batch application (explicit, previewed scope) -----------------------------------
+preview = services.apply_preview()
+with st.expander(f"Apply All Approved Decisions ({len(preview)} eligible)", expanded=False):
+    if preview.empty:
+        st.caption("No approved, still valid and not yet applied resolution or deduction in this run.")
+    else:
+        totals = preview.groupby("Currency")[["Cash Application", "Non-cash Adjustment"]].sum()
+        st.markdown(
+            f"**{len(preview)} eligible item(s)** across **{preview['Bank Transaction ID'].nunique()} receipt(s)**. "
+            + " · ".join(f"{cur}: cash {fmt.money(r['Cash Application'], cur)}, non-cash "
+                         f"{fmt.money(r['Non-cash Adjustment'], cur)}" for cur, r in totals.iterrows()))
+        st.dataframe(preview, hide_index=True, use_container_width=True,
+                     column_config={"Cash Application": c.money_col("Cash Application"),
+                                    "Non-cash Adjustment": c.money_col("Non-cash Adjustment")})
+        scope = sorted(preview["Bank Transaction ID"].unique())
+        if st.button(f"Apply These {len(preview)} Item(s)", type="primary", disabled=st.session_state.busy,
+                     help="Applies exactly the receipts listed above, each once."):
+            ok, message, _ = services.apply_approved(scope)
+            state.flash(message, "success" if ok else "error")
+            st.rerun()
+
 if open_clicked:
     st.session_state.selected_txn = selected[0]
     st.switch_page("views/investigation.py")

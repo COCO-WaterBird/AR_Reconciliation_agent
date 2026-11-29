@@ -376,8 +376,12 @@ class TestDecisionsAndApplication:
     def decided(self, workspace):
         result, evidence = workspace
         run_analysis(result, evidence_dir=evidence)
-        for txn in ("R-MULTI", "R-DISC", "R-DED", "R-3P", "R-OVER"):
+        for txn in ("R-MULTI", "R-3P", "R-OVER"):  # cash only
             record_decision(result, txn, "APPROVE", "A. Analyst", "checked")
+        for txn in ("R-DISC", "R-DED"):  # non-cash adjustment: maker-checker
+            record_decision(result, txn, "SUBMIT", "A. Analyst", "documented")
+            record_decision(result, txn, "APPROVE", "B. Approver", "documented and within policy",
+                            role="Finance Approver")
         record_decision(result, "R-INST", "REJECT", "A. Analyst", "wrong contract")
         record_decision(result, "R-INJ", "MORE_EVIDENCE", "A. Analyst", "confirm with customer")
         return result, evidence
@@ -417,7 +421,8 @@ class TestDecisionsAndApplication:
         records = pd.read_excel(result, sheet_name="Approval Records")
         decisions = dict(zip(records["Bank Transaction ID"], records["Decision"]))
         assert decisions["R-INST"] == "REJECT" and decisions["R-INJ"] == "MORE_EVIDENCE"
-        assert (records["Reviewer"] == "A. Analyst").all()
+        decided = records[records["Event Type"] == "Decision"]
+        assert (decided.loc[decided["Decision"].isin(["REJECT", "MORE_EVIDENCE"]), "Reviewer"] == "A. Analyst").all()
         assert records["Decision Timestamp"].notna().all()
 
     def test_repeated_application_changes_nothing(self, decided):
@@ -448,8 +453,11 @@ class TestDecisionsAndApplication:
         summary = pd.read_excel(result, sheet_name="Summary").set_index("Metric")["Value"]
         assert summary["Run Status"] == "FINAL"
         assert summary["Evidence-based resolutions applied"] == 5
-        assert money_to_cents(summary["  Less: approved non-cash adjustments"]) == 29000
-        assert money_to_cents(summary["USD AR roll-forward difference"]) == 0
+        # Per currency only: each currency's adjustments match its own control.
+        for currency, sub in controls.by_currency.items():
+            assert money_to_cents(summary[f"{currency} less: approved non-cash adjustments"]) == sub.ar_adjustment_cents
+            assert money_to_cents(summary[f"{currency} AR roll-forward difference"]) == 0
+        assert "  Less: approved non-cash adjustments" not in summary.index
 
     def test_audit_trail_traces_receipt_to_invoice(self, decided):
         result, evidence = decided

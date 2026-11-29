@@ -8,13 +8,12 @@ inputs) - and measures both with the same definitions:
 * **Automation rate** - receipts whose cash the engine applied without a
   reviewer, divided by in-scope receipts (report metric "Auto-Match Rate");
 * **Review workload** - receipts with Review Status "Pending Review";
-* **Receipts needing AI investigation** - receipts the engine could not
-  settle, which the AI agent analyzes (one LLM call each when AI-assisted
-  investigation is on); with the deterministic backend no LLM call is made;
-* **Matching accuracy** - against a labeled ground-truth file
-  (``expected_matches.csv``): the share of labeled receipts whose outcome
-  (automatic match with the expected allocation, or review) is as expected,
-  and the share of automatic matches among them that are correct.
+* **Receipts requiring investigation** - receipts the engine could not
+  settle (each one LLM call when AI-assisted investigation is on);
+* **Labeled scenario accuracy** - against a labeled ground-truth file
+  (``expected_matches.csv``) only, never the whole batch: an automatic match
+  is correct only when every allocation line (bank transaction, invoice,
+  currency, amount in cents) agrees.
 
 Amounts are reported per currency; nothing is added across currencies.
 """
@@ -40,7 +39,55 @@ def _cents(value: Any) -> int:
         return 0
 
 
+def _expected_lines(text: str) -> dict[str, int]:
+    """'INV-1:5000.00;INV-2:3650.00' -> {INV1: 500000, INV2: 365000} (integer cents)."""
+    lines: dict[str, int] = {}
+    for part in str(text or "").split(";"):
+        if ":" in part:
+            invoice, amount = part.split(":", 1)
+            key = normalize_key(invoice)
+            lines[key] = lines.get(key, 0) + money_to_cents(amount)
+    return lines
+
+
+def _actual_lines(ar: pd.DataFrame, txn: str, receipt_applied: int | None = None
+                  ) -> tuple[dict[str, int], set[str], bool]:
+    """
+    The receipt's applied lines from the result: invoice -> cents, the invoice
+    currencies, and whether every line can be attributed to this receipt.
+
+    A receipt applied to one invoice: the line is the receipt's own applied
+    total (exact, even when other receipts also paid that invoice).  A receipt
+    applied to several invoices: each line is the invoice's applied amount,
+    which is attributable only when no other receipt paid that invoice;
+    otherwise the split cannot be verified and the match does not count as
+    correct.
+    """
+    lines: dict[str, int] = {}
+    currencies: set[str] = set()
+    attributable = True
+    for _, row in ar.iterrows():
+        matched = [t.strip().upper() for t in str(row.get("Matched Bank Transaction ID", "") or "").split(",") if t.strip()]
+        if txn.upper() not in matched:
+            continue
+        cents = _cents(row.get("Applied Amount")) - (_cents(row.get("Approved Adjustment Amount"))
+                                                     if "Approved Adjustment Amount" in row else 0)
+        if len(matched) > 1:
+            attributable = False
+        lines[normalize_key(row["Invoice Number"])] = cents
+        currencies.add(normalize_text(row.get("Currency", "")).upper())
+    if len(lines) == 1 and receipt_applied is not None:
+        return {next(iter(lines)): receipt_applied}, currencies, True
+    return lines, currencies, attributable
+
+
 def measure_accuracy(result_path: Path, expected: pd.DataFrame | None) -> dict[str, Any]:
+    """
+    Labeled scenario accuracy: an automatic match is correct only when every
+    allocation line agrees - bank transaction, invoice, currency and the
+    individual amount in cents.  The same invoices and the same total with a
+    different split is wrong.  Covers only the labeled receipts.
+    """
     if expected is None or expected.empty:
         return {"labeled": 0}
     bank = pd.read_excel(result_path, sheet_name="Processed Bank Receipts")
@@ -48,8 +95,8 @@ def measure_accuracy(result_path: Path, expected: pd.DataFrame | None) -> dict[s
     bank_by = {normalize_key(r["Bank Transaction ID"]): r for _, r in bank.iterrows()}
     agree = auto = auto_correct = 0
     for _, row in expected.iterrows():
-        txn = normalize_key(row["bank_transaction_id"])
-        receipt = bank_by.get(txn)
+        txn = normalize_text(row["bank_transaction_id"])
+        receipt = bank_by.get(normalize_key(txn))
         if receipt is None:
             continue
         applied = _cents(receipt.get("AR Applied Amount Total"))
@@ -57,19 +104,14 @@ def measure_accuracy(result_path: Path, expected: pd.DataFrame | None) -> dict[s
         correct = actual == row["expected_outcome"]
         if actual == "Auto":
             auto += 1
-            wanted = {}
-            for part in str(row.get("expected_allocations", "")).split(";"):
-                if ":" in part:
-                    invoice, amount = part.split(":")
-                    wanted[normalize_key(invoice)] = money_to_cents(amount)
-            touched = ar[ar["Matched Bank Transaction ID"].astype(object).fillna("").astype(str)
-                         .str.upper().str.contains(str(row["bank_transaction_id"]).upper(), regex=False)]
-            got = {normalize_key(r["Invoice Number"]) for _, r in touched.iterrows()}
-            correct = correct and set(wanted) == got and sum(wanted.values()) == applied
+            wanted = _expected_lines(row.get("expected_allocations", ""))
+            got, currencies, attributable = _actual_lines(ar, txn, applied)
+            receipt_currency = normalize_text(receipt.get("Currency", "")).upper()
+            correct = (correct and attributable and got == wanted and sum(wanted.values()) == applied
+                       and currencies <= {receipt_currency})
             auto_correct += int(correct)
         agree += int(correct)
-    labeled = len(expected)
-    return {"labeled": labeled, "agree": agree, "auto": auto, "auto_correct": auto_correct}
+    return {"labeled": len(expected), "agree": agree, "auto": auto, "auto_correct": auto_correct}
 
 
 def measure(result_path: Path, expected: pd.DataFrame | None = None) -> dict[str, Any]:
@@ -109,25 +151,34 @@ def comparison_frame(before: dict, after: dict) -> pd.DataFrame:
     def ratio(acc: dict, num: str, den: str) -> float | None:
         return (acc[num] / acc[den]) if acc.get(den) else None
 
+    def count(value: Any) -> int:
+        return int(value or 0)
+
+    reduction = count(before["pending_review"]) - count(after["pending_review"])
     rows = [
-        ("Automation rate", _pct(before["automation_rate"]), _pct(after["automation_rate"]),
-         "Receipts the engine applied without a reviewer / in-scope receipts."),
+        ("Automatic match rate", _pct(before["automation_rate"]), _pct(after["automation_rate"]),
+         "Receipts the engine applied without a reviewer / in-scope receipts (all receipts of the batch)."),
         ("Receipts matched automatically", before["auto_matched"], after["auto_matched"],
          "Deterministic engine (bank + AR, plus structured inputs in the enriched run)."),
-        ("Review workload (Pending Review)", before["pending_review"], after["pending_review"],
+        ("Manual review count (Pending Review)", before["pending_review"], after["pending_review"],
          "Receipts awaiting a reviewer decision."),
-        ("Receipts needing AI investigation", before["needs_ai"], after["needs_ai"],
-         "Receipts the engine could not settle; one LLM call each with AI-assisted investigation."),
-        ("LLM calls in this run", before["llm_calls"], after["llm_calls"],
-         "Measured from the AI Exception Review sheet (0 with the deterministic backend)."),
+        ("Manual review reduction", "", reduction, "Baseline manual review count minus the enriched count."),
+        ("Receipts requiring investigation", before["needs_ai"], after["needs_ai"],
+         "Receipts the engine could not settle (Unmatched Bank Receipts)."),
     ]
-    for label, key, den in (("Matching accuracy - labeled outcome agreement", "agree", "labeled"),
-                            ("Matching accuracy - correct automatic matches", "auto_correct", "auto")):
-        b, a = before["accuracy"], after["accuracy"]
-        if a.get("labeled"):
-            rows.append((label, f"{_pct(ratio(b, key, den))} ({b.get(key, 0)}/{b.get(den, 0)})",
-                         f"{_pct(ratio(a, key, den))} ({a.get(key, 0)}/{a.get(den, 0)})",
-                         f"Against expected_matches.csv ({a['labeled']} labeled receipts)."))
+    b_acc, a_acc = before["accuracy"], after["accuracy"]
+    if a_acc.get("labeled"):
+        n = a_acc["labeled"]
+        rows.append((f"Labeled scenario accuracy ({n} labeled receipts)",
+                     f"{_pct(ratio(b_acc, 'agree', 'labeled'))} ({b_acc.get('agree', 0)}/{b_acc.get('labeled', 0)})",
+                     f"{_pct(ratio(a_acc, 'agree', 'labeled'))} ({a_acc.get('agree', 0)}/{n})",
+                     f"Only the {n} receipts labeled in expected_matches.csv; not an accuracy for the whole batch. "
+                     "Correct = expected outcome and, for an automatic match, every invoice, currency and allocation "
+                     "amount."))
+        rows.append(("Labeled automatic matches with exact allocations",
+                     f"{b_acc.get('auto_correct', 0)}/{b_acc.get('auto', 0)}",
+                     f"{a_acc.get('auto_correct', 0)}/{a_acc.get('auto', 0)}",
+                     "Automatic matches among the labeled receipts whose per-invoice amounts all agree."))
     for currency in sorted(set(before["applied"]) | set(after["applied"])):
         rows.append((f"Cash applied to AR ({currency})", f"{before['applied'].get(currency, 0) / 100:,.2f}",
                      f"{after['applied'].get(currency, 0) / 100:,.2f}", "Per currency; never combined."))
@@ -140,7 +191,8 @@ def comparison_frame(before: dict, after: dict) -> pd.DataFrame:
 
 
 def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_path: Path, inputs,
-                        expected: Path | pd.DataFrame | None = None, verbose: bool = False):
+                        expected: Path | pd.DataFrame | None = None, verbose: bool = False,
+                        evidence_dir: Path | None = None):
     """Run baseline and enriched; write the comparison into the enriched workbook."""
     from ar_reconciliation.services import run_reconciliation
 
@@ -150,7 +202,7 @@ def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_pat
         baseline_path.unlink()
     run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False)
     result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
-                                verbose=verbose, enrichment_inputs=inputs)
+                                verbose=verbose, enrichment_inputs=inputs, evidence_dir=evidence_dir)
     if isinstance(expected, (str, Path)):
         expected = pd.read_csv(expected, keep_default_na=False)
     frame = comparison_frame(measure(baseline_path, expected), measure(output_path, expected))

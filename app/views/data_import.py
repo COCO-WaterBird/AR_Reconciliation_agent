@@ -60,12 +60,12 @@ period = (f"{scope['period'][0]:%b %d} – {scope['period'][1]:%b %d, %Y}" if sc
 accounts = scope["accounts"]
 units = scope["units"]
 fields = [
-    ("Batch period (bank value dates)", period, ""),
+    ("Bank statement period", period, ""),
     ("Bank account", (accounts[0] if len(accounts) == 1 else f"{len(accounts)} accounts") if accounts else "From the bank file",
      " · ".join(a.split()[-1] for a in accounts) if len(accounts) > 1 else ""),
     ("Business units", (units[0] if len(units) == 1 else f"{len(units)} business units") if units else "From the AR file",
      ", ".join(units[:3]) + (" …" if len(units) > 3 else "") if len(units) > 1 else ""),
-    ("AR as-of (ERP snapshot)", str(scope["ar_as_of"]) if scope["ar_as_of"] else
+    ("ERP snapshot date", str(scope["ar_as_of"]) if scope["ar_as_of"] else
      ("Not verified" if "Open AR Details" in files else "From the AR file"),
      ("From the AR file" if scope["ar_as_of"] else "No snapshot date in the AR file")
      if "Open AR Details" in files else ""),
@@ -145,7 +145,7 @@ for col, role in zip(cards, REQUIRED):
             facts = f"{scope['period'][0]:%b %d} – {scope['period'][1]:%b %d} · {check.records:,} transactions"
         else:
             facts = f"{check.records:,} {'invoices' if role == 'Open AR Details' else 'rows'}"
-        origin = f"uploaded {loaded}" if uploading else "synthetic sample"
+        origin = f"loaded at {loaded}" if uploading else "synthetic sample"
         chip, actions = st.columns([3, 2], vertical_alignment="center")
         chip.markdown(f'<div class="imp-file"><span class="ico">▤</span><div><b>{fmt.esc(name)}</b><div class="muted">'
                       f'{fmt.esc(facts)} · {fmt.esc(origin)}</div></div></div>', unsafe_allow_html=True)
