@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from ar_reconciliation.core.text_safety import csv_safe
+from ar_reconciliation.reporting.statuses import RECEIPT_VIEWS, receipt_view_masks
 
 from app.ui import components as c
 from app.ui import fmt, layout, services
@@ -16,20 +17,27 @@ if not layout.require_run():
 
 model = services.model()
 results = model.cash_results.copy()
+# Held for Review and Unapplied Cash are both still open; together they are the
+# Remaining Amount.  Cash settled before this run is shown separately (Previously
+# Applied), so every row ties: Gross = Previously Applied + Applied + Fee /
+# Rounding Adjustment + Held for Review + Unapplied Cash = ... + Remaining.
 results["Remaining Amount"] = results["Unapplied Cash"] + results["Held for Review"]
 
-VIEWS = {
-    "All Transactions": lambda f: f,
-    "Fully Matched": lambda f: f[f["Match Status"] == "Fully Matched"],
-    "Partially Matched": lambda f: f[f["Match Status"] == "Partially Matched"],
-    "Unmatched": lambda f: f[f["Match Status"].isin(["Unmatched", "Refund / Reversal"])],
-    "Needs Review": lambda f: f[f["Review Status"].isin(["Pending Review", "Approved - Not Yet Applied",
-                                                        "More Evidence Requested", "Rejected"])],
-}
-counts = {name: len(fn(results)) for name, fn in VIEWS.items()}
+# The views and their counts use the same definitions as the Overview
+# (reporting.statuses.RECEIPT_VIEWS), so both pages show the same numbers.
+masks = receipt_view_masks(results)
+VIEWS = {"All Transactions": pd.Series(True, index=results.index)}
+VIEWS.update({name: masks[name] for name in RECEIPT_VIEWS
+              if name in ("Fully Matched", "Partially Matched", "Unmatched", "Pending Review") or masks[name].any()})
+counts = {name: int(mask.sum()) for name, mask in VIEWS.items()}
 view = st.segmented_control("View", [f"{k} ({v})" for k, v in counts.items()], default=f"All Transactions ({counts['All Transactions']})",
                             key="recon_view", label_visibility="collapsed")
 view_name = (view or "All Transactions").rsplit(" (", 1)[0]
+if view_name not in VIEWS:
+    view_name = "All Transactions"
+if counts.get("Previously Reconciled"):
+    st.caption(f"{counts['Previously Reconciled']:,} receipts were settled before this run (in the source system or "
+               "by an earlier run in the business ledger); they count as Previously Reconciled on every page.")
 
 filters = st.columns([3, 1.2, 1.4])
 search = filters[0].text_input("Search", placeholder="Search by transaction ID, customer or invoice number",
@@ -39,7 +47,7 @@ currency = filters[1].selectbox("Currency", ["All Currencies"] + sorted(results[
 method = filters[2].selectbox("Match Method", ["All Match Methods"] + sorted(m for m in results["Match Method"].unique() if m),
                               label_visibility="collapsed", key="recon_method")
 
-frame = VIEWS[view_name](results)
+frame = results[VIEWS[view_name]]
 if search:
     needle = search.strip().lower()
     frame = frame[frame.apply(lambda r: needle in " ".join(str(r[k]) for k in
@@ -49,7 +57,8 @@ if currency != "All Currencies":
 if method != "All Match Methods":
     frame = frame[frame["Match Method"] == method]
 
-display = frame[["Bank Receipt ID", "Customer Name", "Receipt Date", "Currency", "Gross Receipt Amount", "Applied to AR",
+display = frame[["Bank Receipt ID", "Customer Name", "Receipt Date", "Currency", "Gross Receipt Amount",
+                 "Previously Applied", "Applied to AR", "Fee / Rounding Adjustment", "Held for Review", "Unapplied Cash",
                  "Remaining Amount", "Invoices Applied", "Match Method", "Evidence Source", "Match Status",
                  "Review Status"]].copy()
 display["Receipt Date"] = pd.to_datetime(display["Receipt Date"], errors="coerce")
@@ -66,15 +75,33 @@ if not ledger_view.empty:
 st.caption(f"{len(display):,} of {len(results):,} receipts. Select a row to see its detail.")
 event = st.dataframe(display, hide_index=True, use_container_width=True, height=420, on_select="rerun",
                      selection_mode="single-row", key="recon_table", column_config={
-                         "Receipt Date": c.date_col("Receipt Date"),
-                         "Gross Receipt Amount": c.money_col("Gross Amount"),
-                         "Applied to AR": c.money_col("Applied Amount"),
-                         "Remaining Amount": c.money_col("Remaining Amount"),
-                         "Invoices Applied": st.column_config.TextColumn("Matched Invoice(s)", width="medium"),
-                         "Match Method": st.column_config.TextColumn(width="medium"),
-                         "Confirmed Not Posted": c.money_col("Confirmed Not Posted"),
-                         "Posted": c.money_col("Posted"),
-                         "Available to Allocate": c.money_col("Available"),
+                         # Fixed pixel widths: the frame scrolls horizontally with the receipt ID pinned,
+                         # so trailing text columns (Match Method, statuses) are never squeezed or clipped.
+                         "Bank Receipt ID": st.column_config.TextColumn("Bank Receipt ID", width=120, pinned=True),
+                         "Customer Name": st.column_config.TextColumn("Customer Name", width=190),
+                         "Receipt Date": c.date_col("Receipt Date", width=105),
+                         "Currency": st.column_config.TextColumn("Currency", width=75),
+                         "Gross Receipt Amount": c.money_col("Gross Amount", width=115),
+                         "Previously Applied": c.money_col("Previously Applied", width=125,
+                                                           help="Settled before this run: in the source system or "
+                                                                "by an earlier run (business ledger)."),
+                         "Applied to AR": c.money_col("Applied Amount", width=115, help="Applied to AR in this run."),
+                         "Fee / Rounding Adjustment": c.money_col("Fee / Rounding Adj.", width=125),
+                         "Held for Review": c.money_col("Held for Review", width=120,
+                                                        help="Not applied; waiting for a reviewer decision."),
+                         "Unapplied Cash": c.money_col("Unapplied Cash", width=120,
+                                                       help="Not applied; on account (e.g. an overpayment remainder)."),
+                         "Remaining Amount": c.money_col("Remaining Amount", width=130,
+                                                         help="Held for Review + Unapplied Cash."),
+                         "Invoices Applied": st.column_config.TextColumn("Matched Invoice(s)", width=200),
+                         "Match Method": st.column_config.TextColumn("Match Method", width=260),
+                         "Evidence Source": st.column_config.TextColumn("Evidence Source", width=170),
+                         "Match Status": st.column_config.TextColumn("Match Status", width=140),
+                         "Review Status": st.column_config.TextColumn("Review Status", width=150),
+                         "Confirmed Not Posted": c.money_col("Confirmed Not Posted", width=145),
+                         "Posted": c.money_col("Posted", width=110),
+                         "Available to Allocate": c.money_col("Available", width=110),
+                         "Posting Status": st.column_config.TextColumn("Posting Status", width=130),
                      })
 st.download_button("Download Filtered Results (CSV)", csv_safe(display).to_csv(index=False).encode(),
                    file_name=f"reconciliation_{view_name.lower().replace(' ', '_')}_{model.run_id}.csv",
@@ -113,7 +140,9 @@ if rows:
                 ("Match Method", fmt.text(bank.get("Match Method"), "Not Matched")),
                 ("Match Status", s["Match Status"] if s is not None else "Not Available"),
                 ("Review Status", s["Review Status"] if s is not None else "Not Available"),
-                ("Applied Amount", fmt.money(bank.get("AR Applied Amount Total"), cur, missing=f"{cur} 0.00")),
+                ("Previously Applied", fmt.money(display.iloc[rows[0]]["Previously Applied"], cur, missing=f"{cur} 0.00")),
+                ("Applied Amount (This Run)", fmt.money(bank.get("AR Applied Amount Total"), cur, missing=f"{cur} 0.00")),
+                ("Fee / Rounding Adj.", fmt.money(bank.get("Fee / Rounding Adjustment"), cur, missing=f"{cur} 0.00")),
                 ("Unapplied Cash", fmt.money(bank.get("Unapplied Amount"), cur, missing=f"{cur} 0.00")),
                 ("Held for Review", fmt.money(bank.get("Held For Review Amount"), cur, missing=f"{cur} 0.00")),
                 ("Posting Status", "Not Posted (ERP/GL Not Integrated)"),

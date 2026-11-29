@@ -111,6 +111,11 @@ def _cash_results(statuses: pd.DataFrame, ar: pd.DataFrame) -> pd.DataFrame:
         "Currency": statuses["Currency"],
         "Gross Receipt Amount": statuses["gross"] / 100,
         "Bank Fees": statuses["fees"] / 100,
+        # Settled before this run: reconciled in the source system, or
+        # allocated by an earlier run in the business ledger.  With it the row
+        # ties: Gross = Previously Applied + Applied to AR + Fee / Rounding
+        # Adjustment + Held for Review + Unapplied Cash.
+        "Previously Applied": statuses["skipped"] / 100,
         "Applied to AR": statuses["applied"] / 100,
         "Unapplied Cash": statuses["unapplied"] / 100,
         "Fee / Rounding Adjustment": statuses["adjustment"] / 100,

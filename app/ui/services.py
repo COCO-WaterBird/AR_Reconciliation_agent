@@ -302,6 +302,20 @@ def model():
     return _model(str(state.result_path()), _mtime())
 
 
+def run_label() -> str:
+    """
+    The current run's identity for display.
+
+    ``model().run_id`` is a fingerprint of the input receipts, so every rerun
+    on the same files has the same one; the business-ledger run ID is unique
+    per run.  Both are shown so two runs of the same data cannot be confused.
+    """
+    run = st.session_state.get("run") or {}
+    ledger_run = str(run.get("ledger_run_id") or "")
+    fingerprint = model().run_id
+    return f"{ledger_run} (data {fingerprint})" if ledger_run else fingerprint
+
+
 def store() -> DocumentStore:
     return DocumentStore(state.evidence_dir())
 
