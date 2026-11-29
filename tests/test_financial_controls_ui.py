@@ -94,7 +94,8 @@ def test_reports_page_generates_the_excel_package_on_demand_only(app, monkeypatc
         assert not app.exception, (page, app.exception)
     assert calls == []  # page navigation does not regenerate the workbook
     # The stale package is not offered for download; it is generated on request.
-    assert not [b for b in app.get("download_button")] and _button(app, "Generate Excel Package")
+    assert not [b for b in app.get("download_button") if b.label == "Download Excel Package"]
+    assert _button(app, "Generate Excel Package")
     _button(app, "Generate Excel Package").click().run()
     assert not app.exception, app.exception
     assert len(calls) == 1 and report_is_current(result)

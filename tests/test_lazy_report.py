@@ -157,13 +157,13 @@ def test_export_reflects_the_latest_data_and_is_reused(result, generations):
     # report model built from the business sheets (what the UI shows).
     data = {n: pd.read_excel(result, sheet_name=n) for n in DATA_SHEETS if n in _sheets(result)}
     model = build_report_model(data)
-    cash = pd.read_excel(result, sheet_name=CASH, header=HEADER).dropna(subset=["Bank Transaction ID"])
+    cash = pd.read_excel(result, sheet_name=CASH, header=HEADER).dropna(subset=["Bank Receipt ID"])
     assert len(cash) == len(model.cash_results)
     for column in ["Gross Receipt Amount", "Applied to AR", "Unapplied Cash", "Held for Review"]:
         assert sum(_cents(v) for v in cash[column]) == sum(_cents(v) for v in model.cash_results[column]), column
-    queue = pd.read_excel(result, sheet_name=QUEUE, header=HEADER).dropna(subset=["Bank Transaction ID"])
-    assert set(queue["Bank Transaction ID"].astype(str)) == set(model.queue["Bank Transaction ID"].astype(str))
-    assert "BTRX-000158" not in set(queue["Bank Transaction ID"].astype(str))
+    queue = pd.read_excel(result, sheet_name=QUEUE, header=HEADER).dropna(subset=["Bank Receipt ID"])
+    assert set(queue["Bank Receipt ID"].astype(str)) == set(model.queue["Bank Receipt ID"].astype(str))
+    assert "BTRX-000158" not in set(queue["Bank Receipt ID"].astype(str))
 
     # A second download with no data change reuses the report.
     stamp = result.stat().st_mtime_ns
@@ -244,12 +244,13 @@ def test_controls_and_audit_trail_are_unchanged_by_deferral(result):
         _authorize_and_apply(out)
     report_views.refresh_report_views(eager)
     ensure_report(result)
-    for name in ["Reconciled Open AR", "Processed Bank Receipts", "Proposed Deductions", "Summary"]:
+    # Amounts, balances, decisions and audit events must match; only the wall
+    # clock (timestamps, event IDs derived from it) differs between the copies.
+    for name in ["Reconciled Open AR", "Processed Bank Receipts", "Proposed Deductions", "Summary",
+                 "Approval Records", "Audit Trail"]:
         a, b = pd.read_excel(result, sheet_name=name), pd.read_excel(eager, sheet_name=name)
-        pd.testing.assert_frame_equal(a, b, check_dtype=False, obj=name)
-    for name in ["Approval Records", "Audit Trail"]:
-        a, b = pd.read_excel(result, sheet_name=name), pd.read_excel(eager, sheet_name=name)
-        stable = [c for c in a.columns if "Timestamp" not in c and "Event ID" not in c]
+        clock = {"Processed At", "Approval Event ID"}  # wall-clock values; Application ID is a hash and compared
+        stable = [c for c in a.columns if "Timestamp" not in c and c not in clock]
         pd.testing.assert_frame_equal(a[stable], b[stable], check_dtype=False, obj=name)
 
 
