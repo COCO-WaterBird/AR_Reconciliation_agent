@@ -247,6 +247,7 @@ def run(bank: tuple[str, bytes] | None, ar: tuple[str, bytes] | None, source: st
             "controls_balanced": result.controls.balanced if result.controls else None,
         }
         st.session_state.run = info
+        clear_run_scoped_state()
         st.session_state.selected_txn = None
         st.session_state.run_history = st.session_state.run_history + [info]
         return True, "Reconciliation completed."
@@ -566,3 +567,58 @@ def sync_mail(source_kind: str) -> tuple[bool, str, pd.DataFrame]:
     st.session_state.mail_records = records
     return True, message, records
 
+
+# ---------------------------------------------------------------------------
+# Management Attention drill-down (structured scope, never parsed from text)
+# ---------------------------------------------------------------------------
+
+#: Session keys that belong to one run: drill-down scope, table selections and
+#: the workbench filters.  Cleared when a new run is loaded.
+RUN_SCOPED_KEYS = ("wb_drill", "wb_filters", "queue_order", "attention_table", "wb_table", "wb_search",
+                   "wb_currency", "wb_category", "wb_priority", "wb_evidence", "wb_review", "wb_validation", "wb_ai",
+                   "wb_resolved")
+
+
+def clear_run_scoped_state() -> None:
+    for key in RUN_SCOPED_KEYS:
+        if key in st.session_state:
+            del st.session_state[key]
+    st.session_state.wb_filters = {}
+    st.session_state.queue_order = []
+
+
+def current_run_marker() -> str:
+    """Identifies the loaded run: the batch ID plus the run time (a re-run of the same files is a new run)."""
+    model_ = model()
+    run = st.session_state.get("run") or {}
+    return f"{model_.metadata and dict(model_.metadata).get('Batch ID', '')}|{run.get('ran_at', '')}"
+
+
+def drill_scope(item: pd.Series) -> dict[str, Any]:
+    """The complete, structured scope of one attention item for the workbench."""
+    return {
+        "rule": item["Rule Key"], "issue": item["Issue"], "entity_type": item["Entity Type"],
+        "ids": list(item["Entity IDs"]), "amounts": list(item["Entity Amounts"]),
+        "currency": item["Currency"], "batch": item["Batch ID"], "exposure_cents": item["Financial Exposure"],
+        "basis": item["Exposure Basis"], "run_marker": current_run_marker(),
+    }
+
+
+def invoice_detail(invoice_ids: list[str], currency: str) -> pd.DataFrame:
+    """Invoices of an invoice-based attention item: exact invoice numbers, the item's currency, outstanding balances."""
+    detail = model().aging_detail
+    wanted = {str(i) for i in invoice_ids}
+    if detail.empty:
+        return pd.DataFrame(columns=["_remaining_cents"])
+    rows = detail[detail["Invoice Number"].astype(str).isin(wanted) & (detail["Currency"] == currency)].copy()
+    rows["_remaining_cents"] = rows["remaining"].astype("int64")
+    rows["Outstanding Balance"] = rows["remaining"] / 100
+    return rows[["Invoice Number", "Customer Name", "ERP Customer ID", "Currency", "Due Date", "Days Past Due",
+                 "Aging Bucket", "Outstanding Balance", "Disputed / On Hold", "_remaining_cents"]] \
+        .sort_values("_remaining_cents", ascending=False)
+
+
+def overall_exposure() -> pd.DataFrame:
+    from ar_reconciliation.reporting.attention import overall_exposure as _overall
+
+    return _overall(model().attention)

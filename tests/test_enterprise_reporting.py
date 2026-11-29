@@ -409,3 +409,194 @@ def test_management_attention_is_traceable(reconciled):
             token = ref.strip().split(" ")[0]
             if token.startswith(("BTRX-", "INV-")):
                 assert token in bank_ids | invoices
+
+
+# ---------------------------------------------------------------------------
+# Management Attention drill-down: complete, structured, per currency
+# ---------------------------------------------------------------------------
+
+from ar_reconciliation.reporting.attention import (  # noqa: E402
+    INVOICE,
+    RECEIPT,
+    management_attention,
+    overall_exposure,
+)
+
+
+def _items(model, rule, currency):
+    rows = model.attention[(model.attention["Rule Key"] == rule) & (model.attention["Currency"] == currency)]
+    assert len(rows) == 1, f"expected one {rule} item for {currency}"
+    return rows.iloc[0]
+
+
+def _exception_row(txn, currency="USD", cents=600000, match="Unmatched", category="No Memo", review="Pending Review"):
+    return {"Bank Receipt ID": txn, "Currency": currency, "unresolved_cents": cents, "Match Status": match,
+            "Exception Category": category, "Review Status": review}
+
+
+def _attention_for(exceptions, config):
+    return management_attention(pd.DataFrame(exceptions), pd.DataFrame(), pd.DataFrame(), pd.DataFrame(),
+                                pd.DataFrame(), None, config, batch_id="BATCH-TEST")
+
+
+class TestAttentionDrilldown:
+    """The drill-down set of every item is complete, exact and ties to its exposure in cents."""
+
+    @pytest.fixture(scope="class")
+    def model(self, reconciled):
+        return build_report_model(reconciled)
+
+    def test_every_item_carries_its_complete_id_set(self, model):
+        for _, item in model.attention.iterrows():
+            if item["Entity Type"] in (RECEIPT, INVOICE):
+                assert len(item["Entity IDs"]) == item["Items"] == len(set(item["Entity IDs"]))
+                assert sum(item["Entity Amounts"]) == item["Financial Exposure"]
+                assert item["Batch ID"].startswith("BATCH-")
+
+    def test_receipt_items_rederived_from_the_exception_queue(self, model):
+        """Independent re-derivation from the exception rows (not from References)."""
+        open_items = model.exceptions[model.exceptions["Review Status"] != "Approved"]
+        config = model.config
+        rules = {
+            "large_unmatched_receipt": lambda g, cur: g[(g["Match Status"] == "Unmatched")
+                                                        & (g["unresolved_cents"] >= config.materiality(cur, "large_receipt"))],
+            "duplicate_payment": lambda g, cur: g[g["Exception Category"].isin(config.get("duplicate_categories", []))],
+            "missing_remittance": lambda g, cur: g[g["Exception Category"].isin(config.get("missing_remittance_categories", []))],
+            "refund_reversal": lambda g, cur: g[g["Match Status"] == "Refund / Reversal"],
+        }
+        checked = 0
+        for _, item in model.attention[model.attention["Rule Key"].isin(rules)].iterrows():
+            group = open_items[open_items["Currency"] == item["Currency"]]
+            expected = rules[item["Rule Key"]](group, item["Currency"])
+            assert set(item["Entity IDs"]) == set(expected["Bank Receipt ID"])
+            assert item["Financial Exposure"] == int(expected["unresolved_cents"].sum())
+            checked += 1
+        assert checked >= 6
+
+    def test_documented_sample_alerts(self, model):
+        """
+        The sample run's alerts (integer cents).  The audit sample showed 31 large
+        unmatched USD receipts / 238,523.75: it was read from the committed sample
+        workbook, which predates PR #11.  Since then BTRX-000169 (USD 7,675.00,
+        "Wrong Invoice in Memo") goes to review, so the live run has 32 / 246,198.75.
+        """
+        expected = {
+            ("large_unmatched_receipt", "USD"): (32, 24619875),
+            ("duplicate_payment", "USD"): (11, 5710000),
+            ("missing_remittance", "USD"): (12, 6455000),
+            ("refund_reversal", "USD"): (6, -3667500),
+            ("ar_over_90_days", "USD"): (13, 5786000),
+            ("disputed_invoice", "USD"): (2, 955000),
+            ("large_unmatched_receipt", "CAD"): (2, 1640000),
+            ("large_unmatched_receipt", "EUR"): (2, 1542625),
+            ("low_cash_application", "EUR"): (3, 1955525),
+        }
+        for (rule, currency), (count, cents) in expected.items():
+            item = _items(model, rule, currency)
+            assert (len(item["Entity IDs"]), item["Financial Exposure"]) == (count, cents), (rule, currency)
+        assert "BTRX-000169" in _items(model, "large_unmatched_receipt", "USD")["Entity IDs"]
+
+    def test_invoice_items_use_outstanding_invoice_balances(self, model):
+        for rule in ("ar_over_90_days", "disputed_invoice"):
+            item = _items(model, rule, "USD")
+            assert item["Entity Type"] == INVOICE and item["Drill Target"] == "Invoice Detail"
+            detail = model.aging_detail.set_index("Invoice Number")
+            for invoice, cents in zip(item["Entity IDs"], item["Entity Amounts"]):
+                assert int(detail.loc[invoice, "remaining"]) == cents
+                assert detail.loc[invoice, "Currency"] == "USD"
+        disputed = _items(model, "disputed_invoice", "USD")
+        held = model.aging_detail[(model.aging_detail["Currency"] == "USD")
+                                  & (model.aging_detail["Disputed / On Hold"] == "Yes")]
+        assert set(disputed["Entity IDs"]) == set(held["Invoice Number"])
+
+    def test_low_cash_rate_is_traceable_and_keeps_the_kpi(self, model):
+        cash = model.metrics.cash_by_currency.set_index("Currency")
+        statuses = model.statuses
+        for currency in ("USD", "EUR"):
+            item = _items(model, "low_cash_application", currency)
+            row = cash.loc[currency]
+            assert item["Financial Exposure"] == int(row["Held for Review"]) + int(row["Unapplied Cash"])
+            assert sum(item["Entity Amounts"]) == item["Financial Exposure"]
+            group = statuses[statuses["Currency"] == currency]
+            positive = group[group["gross"] > 0]
+            assert item["KPI Denominator"] == int((positive["skipped"] == 0).sum())
+            assert item["KPI Denominator"] >= len(item["Entity IDs"])
+            # Every contributing receipt is in the workbench queue, at the same amount.
+            queue = model.exceptions.set_index("Bank Receipt ID")
+            for txn, cents in zip(item["Entity IDs"], item["Entity Amounts"]):
+                assert int(queue.loc[txn, "unresolved_cents"]) == cents
+
+    def test_references_are_display_only_with_more_than_eight_ids(self, model):
+        item = _items(model, "large_unmatched_receipt", "USD")
+        assert "(+24 more)" in item["References"]
+        assert len(item["Entity IDs"]) == 32
+
+    def test_overlapping_rules_are_counted_once(self, model):
+        overall = overall_exposure(model.attention).set_index(["Entity Type", "Exposure Basis", "Currency"])
+        usd = model.attention[(model.attention["Currency"] == "USD") & (model.attention["Entity Type"] == RECEIPT)
+                              & (model.attention["Rule Key"] != "refund_reversal")]
+        unique: dict[str, int] = {}
+        for _, item in usd.iterrows():
+            for txn, cents in zip(item["Entity IDs"], item["Entity Amounts"]):
+                unique.setdefault(txn, cents)
+        row = overall.loc[(RECEIPT, usd.iloc[0]["Exposure Basis"], "USD")]
+        assert row["Unique Items"] == len(unique) < row["Flagged Items"]
+        assert row["Exposure"] == sum(unique.values())
+        # Receipts and invoices are separate rows; nothing is combined across currencies.
+        assert {k[0] for k in overall.index} == {RECEIPT, INVOICE}
+        assert all(len(k) == 3 for k in overall.index)
+
+
+class TestAttentionIdentityRules:
+    def test_similar_special_and_non_standard_ids_stay_exact(self, config):
+        ids = ["R-1", "R-10", "R-100", "PAY#7/Ä", "X 001", "000123", "inv-lower"]
+        attention = _attention_for([_exception_row(t) for t in ids], config)
+        item = attention[attention["Rule Key"] == "large_unmatched_receipt"].iloc[0]
+        assert set(item["Entity IDs"]) == set(ids) and item["Financial Exposure"] == 600000 * len(ids)
+
+        from app.ui.drilldown import scope_rows
+
+        queue = pd.DataFrame({"Transaction ID": ids + ["R-1000", "R-1 "], "Currency": ["USD"] * (len(ids) + 2)})
+        drill = {"ids": ["R-1"], "currency": "USD"}
+        assert list(scope_rows(queue, drill)["Transaction ID"]) == ["R-1"]
+
+    def test_currencies_are_isolated(self, config):
+        attention = _attention_for([_exception_row("A", "USD"), _exception_row("A", "CAD", 900000),
+                                    _exception_row("B", "CAD", 900000)], config)
+        large = attention[attention["Rule Key"] == "large_unmatched_receipt"].set_index("Currency")
+        assert large.loc["USD", "Entity IDs"] == ("A",) and large.loc["USD", "Financial Exposure"] == 600000
+        assert set(large.loc["CAD", "Entity IDs"]) == {"A", "B"} and large.loc["CAD", "Financial Exposure"] == 1800000
+
+        from app.ui.drilldown import scope_rows
+
+        queue = pd.DataFrame({"Transaction ID": ["A", "A", "B"], "Currency": ["USD", "CAD", "CAD"]})
+        assert list(scope_rows(queue, {"ids": ["A"], "currency": "USD"})["Currency"]) == ["USD"]
+
+    def test_one_receipt_in_two_rules_is_one_exposure(self, config):
+        attention = _attention_for([_exception_row("D1", category="Duplicate Review"),
+                                    _exception_row("D2", cents=100000, category="Duplicate Review")], config)
+        assert set(attention["Rule Key"]) == {"large_unmatched_receipt", "duplicate_payment"}
+        overall = overall_exposure(attention)
+        assert overall["Unique Items"].tolist() == [2] and overall["Flagged Items"].tolist() == [3]
+        assert overall["Exposure"].tolist() == [700000]
+
+    def test_drill_scope_belongs_to_one_run(self):
+        from app.ui.drilldown import drill_is_current
+
+        drill = {"ids": ["A"], "run_marker": "BATCH-1|2026-11-29T10:00:00+00:00"}
+        assert drill_is_current(drill, "BATCH-1|2026-11-29T10:00:00+00:00")
+        assert not drill_is_current(drill, "BATCH-2|2026-11-29T10:00:00+00:00")   # another batch
+        assert not drill_is_current(drill, "BATCH-1|2026-11-29T11:00:00+00:00")   # a re-run of the same files
+        assert not drill_is_current(None, "BATCH-1|x")
+
+    def test_bulk_actions_are_limited_to_the_visible_rows(self):
+        from app.ui.drilldown import bulk_scope
+
+        visible = pd.DataFrame({
+            "Transaction ID": ["T1", "T2", "T3", "T4"],
+            "Review Status": ["Pending Review", "Pending Review", "Approved", "Pending Review"],
+            "AI Investigation": ["Not Analyzed", "Rules (Deterministic)", "Not Analyzed", "Deterministic Fallback"],
+        })
+        pending, failed = bulk_scope(visible, model_errors={"T4", "T9-outside", "T3"})
+        assert pending == ["T1"]                 # approved T3 is never included
+        assert failed == ["T4"]                  # T9 is outside the view; T3 is approved

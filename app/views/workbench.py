@@ -9,6 +9,7 @@ from ar_reconciliation.core.text_safety import csv_safe
 
 from app.ui import components as c
 from app.ui import fmt, layout, services, state
+from app.ui.drilldown import bulk_scope, drill_is_current, invoice_tokens, scope_rows
 
 layout.header("Exception Workbench", "Investigate, review and resolve the receipts that were not fully settled.",
               show_status=False)
@@ -75,8 +76,12 @@ queue = pd.DataFrame({
                         for t, a in zip(exceptions["Bank Receipt ID"], exceptions["Recommended Action"])],
     "Receipt Date": pd.to_datetime(exceptions["Receipt Date"], errors="coerce"),
     "Receipt Amount": exceptions["receipt_cents"] / 100,
-    "_invoices": exceptions["Related Invoice ID"].astype(object).fillna("").astype(str) + " " + exceptions["AI Proposed Allocation"].astype(object).fillna("").astype(str),
+    # Invoices named in the receipt's memo (structured, extracted) - not an applied allocation.
+    "Memo Invoices": exceptions["Related Invoice ID"].astype(object).fillna("").astype(str).replace("None referenced", ""),
+    # The AI's proposal is a candidate only until a reviewer approves it.
+    "AI Candidate Invoices (Unconfirmed)": exceptions["AI Proposed Allocation"].astype(object).fillna("").astype(str),
 })
+
 
 # --- Summary cards -------------------------------------------------------------------
 open_q = queue[queue["Review Status"] != "Approved"]
@@ -94,9 +99,34 @@ for col, (label, value) in zip(cards, stats):
         c.kpi(label, fmt.count(value))
 st.write("")
 
+# --- Drill-down scope (from Management Attention) -----------------------------------
+drill = st.session_state.get("wb_drill")
+if drill and not drill_is_current(drill, services.current_run_marker()):
+    # Belongs to another batch or run: never applied to this one.
+    st.session_state.wb_drill = None
+    drill = None
+    st.info("The previous drill-down belonged to an earlier reconciliation run and was cleared.")
+in_scope = queue
+if drill:
+    wanted = set(drill["ids"])
+    in_scope = scope_rows(queue, drill)
+    scope_cents = int(exceptions.loc[in_scope.index, "unresolved_cents"].sum())
+    expected = int(sum(drill["amounts"]))
+    with st.container(border=True):
+        info, clear = st.columns([5, 1])
+        info.markdown(
+            f"**Drill-down scope:** {fmt.esc(drill['issue'])} ({fmt.esc(drill['currency'])}) — "
+            f"{len(in_scope)} of {len(wanted)} receipts, {fmt.esc(fmt.money(scope_cents / 100, drill['currency']))} "
+            f"<span class='muted'>({fmt.esc(drill['basis'])}; batch {fmt.esc(drill['batch'] or 'n/a')})</span>",
+            unsafe_allow_html=True)
+        if len(in_scope) != len(wanted) or scope_cents != expected:
+            info.warning("The workbench queue does not hold every receipt of this item "
+                         f"({len(in_scope)} of {len(wanted)}; {scope_cents / 100:,.2f} of {expected / 100:,.2f}).")
+        if clear.button("Clear Drill-down", use_container_width=True):
+            st.session_state.wb_drill = None
+            st.rerun()
+
 # --- Filters -----------------------------------------------------------------------
-saved = st.session_state.wb_filters or {}
-ids_filter = saved.get("search_ids")
 with st.container(border=True):
     f1 = st.columns([2.6, 1, 1.6, 1, 1.2])
     search = f1[0].text_input("Search", placeholder="Customer, transaction ID or invoice number", key="wb_search")
@@ -111,21 +141,16 @@ with st.container(border=True):
                                    key="wb_validation")
     ai_f = f2[3].selectbox("AI Investigation", ["All"] + sorted(queue["AI Investigation"].unique()), key="wb_ai")
     show_resolved = f2[4].toggle("Include resolved", value=False, key="wb_resolved")
-    if ids_filter:
-        info, clear = st.columns([5, 1])
-        info.info(f"Showing {len(ids_filter)} transactions referenced by a Management Attention item.")
-        if clear.button("Clear", use_container_width=True):
-            st.session_state.wb_filters = {}
-            st.rerun()
 
-frame = queue if show_resolved else open_q
-if ids_filter:
-    frame = frame[frame["Transaction ID"].isin(ids_filter) | frame["_invoices"].str.contains("|".join(ids_filter), regex=True)]
+# A drill-down shows its whole scope (resolved items included, so the count and
+# amount match the attention item); otherwise the open queue.
+frame = in_scope if drill else (queue if show_resolved else open_q)
 if search:
     needle = search.strip().lower()
+    token = search.strip().upper()
     frame = frame[(frame["Transaction ID"].str.lower().str.contains(needle, regex=False))
                   | (frame["Customer"].str.lower().str.contains(needle, regex=False))
-                  | (frame["_invoices"].str.lower().str.contains(needle, regex=False))]
+                  | frame["Memo Invoices"].apply(lambda v: token in invoice_tokens(v))]
 for column, value in (("Currency", currency), ("Exception Category", category), ("Priority", priority),
                       ("Evidence", evidence), ("Review Status", review_f), ("Financial Validation", validation_f),
                       ("AI Investigation", ai_f)):
@@ -146,8 +171,17 @@ if sort == "Unresolved Amount" and currency == "All" and frame["Currency"].nuniq
 
 st.session_state.queue_order = list(frame["Transaction ID"])
 
+# What the bulk actions act on: exactly the rows shown below.
+visible_cents = exceptions.loc[frame.index].groupby("Currency")["unresolved_cents"].sum()
+filtered = drill is not None and len(frame) != len(in_scope)
+st.caption(
+    (f"Showing {len(frame)} of {len(in_scope)} receipts in the drill-down scope (further filtered). " if filtered else
+     f"Showing {len(frame)} receipts{' (drill-down scope)' if drill else ''}. ")
+    + "Unresolved: " + (" · ".join(fmt.money(v / 100, cur) for cur, v in visible_cents.items()) or "none")
+    + ". Bulk actions apply to these rows only.")
+
 # --- Queue -------------------------------------------------------------------------
-display = frame.drop(columns=["_invoices"])
+display = frame
 event = st.dataframe(display, hide_index=True, use_container_width=True, height=440, on_select="rerun",
                      selection_mode="multi-row", key="wb_table", column_config={
                          "Receipt Date": c.date_col("Receipt Date"),
@@ -165,12 +199,11 @@ open_clicked = actions[0].button("Open Investigation", type="primary", disabled=
                                  use_container_width=True, help="Select exactly one row.")
 analyze_selected = actions[1].button(f"Analyze Selected ({len(selected)})", disabled=not selected or st.session_state.busy,
                                      use_container_width=True)
-pending = list(open_q.loc[open_q["AI Investigation"] == "Not Analyzed", "Transaction ID"])
+pending, failed = bulk_scope(frame, model_errors)
 analyzable = set(services.sheets().get("Unmatched Bank Receipts", pd.DataFrame()).get("Bank Transaction ID", pd.Series(dtype=str)).astype(object).fillna("").astype(str))
-analyze_all = actions[2].button(f"Analyze All Pending ({len(pending)})", disabled=not pending or st.session_state.busy,
-                                use_container_width=True)
-failed = sorted(model_errors & set(open_q["Transaction ID"]))
-rerun_failed = actions[3].button(f"Re-run Failed ({len(failed)})", disabled=not failed or st.session_state.busy,
+analyze_all = actions[2].button(f"Analyze Pending in View ({len(pending)})", disabled=not pending or st.session_state.busy,
+                                use_container_width=True, help="Not-yet-analyzed receipts among the rows shown.")
+rerun_failed = actions[3].button(f"Re-run Failed in View ({len(failed)})", disabled=not failed or st.session_state.busy,
                                  use_container_width=True,
                                  help="Receipts where the LLM was unavailable and the deterministic fallback was used.")
 actions[4].download_button("Export Queue (CSV)", csv_safe(display).to_csv(index=False).encode(),

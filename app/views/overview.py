@@ -174,12 +174,39 @@ with st.container(border=True):
                              })
         rows = event.selection.rows if event and event.selection else []
         if rows:
-            refs = str(attention.iloc[rows[0]]["References"])
-            ids = [r.strip().split(" ")[0] for r in refs.split(",") if r.strip().startswith(("BTRX", "INV"))]
-            if ids:
-                st.markdown(f"Selected: **{fmt.esc(attention.iloc[rows[0]]['Issue'])}** — {len(ids)} referenced items.")
+            # The drill-down uses the item's structured fields - the complete ID
+            # set, entity type, currency and batch - never the References text.
+            item = attention.iloc[rows[0]]
+            ids = list(item["Entity IDs"])
+            target = item["Drill Target"]
+            amount = fmt.money(item["Financial Exposure"] / 100, item["Currency"]) \
+                if pd.notna(item["Financial Exposure"]) else ""
+            st.markdown(f"Selected: **{fmt.esc(item['Issue'])}** ({fmt.esc(item['Currency'])}) — "
+                        f"{len(ids)} {fmt.esc(str(item['Entity Type']).lower())}(s) · {fmt.esc(amount)} "
+                        f"<span class='muted'>({fmt.esc(item['Exposure Basis'])})</span>", unsafe_allow_html=True)
+            if target == "Exception Workbench" and ids:
                 if st.button("Open in Exception Workbench", type="primary"):
-                    st.session_state.wb_filters = {"search_ids": ids}
+                    st.session_state.wb_drill = services.drill_scope(item)
                     st.switch_page("views/workbench.py")
+            elif target == "Invoice Detail" and ids:
+                detail = services.invoice_detail(ids, item["Currency"])
+                total = int(detail["_remaining_cents"].sum()) if not detail.empty else 0
+                st.caption(f"{len(detail)} invoice(s), outstanding balance {fmt.money(total / 100, item['Currency'])} "
+                           f"(invoice balances, not bank receipts).")
+                st.dataframe(detail.drop(columns=["_remaining_cents"]), hide_index=True, use_container_width=True,
+                             column_config={"Outstanding Balance": c.money_col("Outstanding Balance"),
+                                            "Original Amount": c.money_col("Original Amount")})
+            elif target == "Financial Controls":
+                if st.button("Open Financial Controls", type="primary"):
+                    st.switch_page("views/controls.py")
             else:
-                st.info("This item refers to an aggregate; open Financial Controls for details.")
+                st.info("This item refers to the Data Quality Checks of the run; see Reports for the extract.")
+        overall = services.overall_exposure()
+        if not overall.empty:
+            with st.expander("Overall exposure (each receipt or invoice counted once)"):
+                shown = overall.assign(Exposure=overall["Exposure"] / 100)
+                st.dataframe(shown, hide_index=True, use_container_width=True,
+                             column_config={"Exposure": c.money_col("Exposure")})
+                st.caption("One item can trigger several rules; it is counted once here. Receipt amounts and "
+                           "invoice balances are different measures and are never added together, and nothing is "
+                           "added across currencies, so the rows are not additive.")
