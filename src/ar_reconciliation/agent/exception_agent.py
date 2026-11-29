@@ -1174,22 +1174,16 @@ def write_review_sheet(
     review_df: pd.DataFrame,
     log_df: pd.DataFrame,
 ) -> None:
-    """Write the review and log sheets into the result workbook."""
-    with pd.ExcelWriter(result_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
-        review_df.to_excel(writer, index=False, sheet_name=REVIEW_SHEET)
-        log_df.to_excel(writer, index=False, sheet_name=REVIEW_LOG_SHEET)
+    """
+    Write the review and log sheets into the result workbook.
 
-    # The reviewer works through this sheet, so it needs the same header
-    # freeze, auto-filter and column widths as the engine's own sheets.
-    # The formatting helper lives in the io module; it is imported here
-    # rather than duplicated, so both writers stay in step.
-    try:
-        from ar_reconciliation.io.report_views import refresh_report_views
-        from ar_reconciliation.io.workbook import apply_workbook_formatting
-    except ImportError:  # pragma: no cover - only when imported standalone
-        return
-    apply_workbook_formatting(result_path)
-    refresh_report_views(result_path)
+    Same atomic writer as the review workflow: the sheets are saved at once
+    (and styled for the reviewer); the report sheets are marked out of date
+    and regenerated on demand (``io/report_state.py``).
+    """
+    from ar_reconciliation.agent.workflow import _write_sheets
+
+    _write_sheets(Path(result_path), {REVIEW_SHEET: review_df, REVIEW_LOG_SHEET: log_df})
 
 
 def refresh_summary(
@@ -1409,6 +1403,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "\nNo change was made to AR. Review the sheet, set Approval = APPROVE on the rows "
             "you accept, then re-run with --apply-approved."
         )
+        _report_current(args.result)
         return 0
 
     # --- Apply the human decisions ---
@@ -1432,10 +1427,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             "The result workbook was NOT updated.\n  " + controls.describe_breaks()
             + f"\n  Diagnostics: {outcome.failed_path.name}"
         )
+        _report_current(args.result)
         return 1
 
     print(f"\nUpdated {args.result.name} with the approved applications.")
+    _report_current(args.result)
     return 0
+
+
+def _report_current(result_path: Path) -> None:
+    """CLI commands leave the workbook with current report sheets (opened directly in Excel)."""
+    from ar_reconciliation.io.report_state import ensure_report
+
+    if ensure_report(Path(result_path)):
+        print(f"Report sheets regenerated in {Path(result_path).name}.")
 
 
 if __name__ == "__main__":

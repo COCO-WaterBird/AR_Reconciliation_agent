@@ -295,6 +295,41 @@ def model():
     return _model(str(state.result_path()), _mtime())
 
 
+# ---------------------------------------------------------------------------
+# Excel package: report sheets are generated on demand, not on every write
+# ---------------------------------------------------------------------------
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _report_current(path: str, mtime: float) -> bool:
+    from ar_reconciliation.io.report_state import report_is_current
+
+    return report_is_current(Path(path))
+
+
+def report_current() -> bool:
+    """True when the workbook's report sheets were generated after its last data change."""
+    path = state.result_path()
+    return path.exists() and _report_current(str(path), _mtime())
+
+
+def prepare_report() -> tuple[bool, str]:
+    """Generate the report sheets from the current data (atomic; the data is never touched)."""
+    if st.session_state.get("busy"):
+        return False, "Another operation is running. Try again when it finishes."
+    from ar_reconciliation.io.report_state import ReportConflictError, ensure_report
+
+    st.session_state.busy = True
+    try:
+        ensure_report(state.result_path())
+        return True, "Excel package generated from the latest data."
+    except ReportConflictError as exc:
+        return False, str(exc)
+    except Exception as exc:  # the workbook is left as it was, still marked out of date
+        return False, f"The Excel package could not be generated ({type(exc).__name__}); the data is unchanged."
+    finally:
+        st.session_state.busy = False
+
+
 def store() -> DocumentStore:
     return DocumentStore(state.evidence_dir())
 

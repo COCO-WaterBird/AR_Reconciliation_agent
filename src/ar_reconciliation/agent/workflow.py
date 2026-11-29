@@ -141,10 +141,19 @@ def _write_sheets(result_path: Path, sheets: dict[str, pd.DataFrame]) -> None:
     one ``os.replace``: if the process is interrupted mid-write (e.g. the UI
     cancels a run on a new click), the previous complete workbook remains -
     never a half-written file.
+
+    The business sheets are saved immediately; the report sheets are only
+    marked out of date in the same write (``io/report_state.py``) and are
+    regenerated on demand (Excel download, end of a run or CLI command).
+    Only the sheets written here are re-styled; formula text is neutralized
+    in the whole workbook as before.
     """
     import os
     import shutil
     import tempfile
+
+    from ar_reconciliation.io.report_state import invalidate_report
+    from ar_reconciliation.io.workbook import apply_workbook_formatting
 
     result_path = Path(result_path)
     handle, temp_name = tempfile.mkstemp(prefix=f".{result_path.stem}.", suffix=".xlsx", dir=result_path.parent)
@@ -155,11 +164,8 @@ def _write_sheets(result_path: Path, sheets: dict[str, pd.DataFrame]) -> None:
         with pd.ExcelWriter(temp, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
             for name, frame in sheets.items():
                 frame.to_excel(writer, index=False, sheet_name=name)
-        from ar_reconciliation.io.report_views import refresh_report_views
-        from ar_reconciliation.io.workbook import apply_workbook_formatting
-
-        apply_workbook_formatting(temp)
-        refresh_report_views(temp)
+            invalidate_report(writer.book)
+        apply_workbook_formatting(temp, sheets=list(sheets))
         os.replace(temp, result_path)
     finally:
         if temp.exists():
@@ -199,7 +205,7 @@ def run_analysis(
     With ``transaction_ids`` only those receipts are analysed; their rows
     replace the existing ones and every other row (and its decision) is kept.
     """
-    from ar_reconciliation.agent.exception_agent import analyse_exceptions, write_review_sheet
+    from ar_reconciliation.agent.exception_agent import analyse_exceptions
 
     store = _store(evidence_dir)
     evidence_rows: list[dict[str, Any]] = []
@@ -220,8 +226,9 @@ def run_analysis(
         )
     docs_df = documents_frame(store)
     if not review_df.empty:
-        write_review_sheet(Path(result_path), review_df, log_df)
-        _write_sheets(Path(result_path), {DOCUMENTS_SHEET: docs_df, EVIDENCE_SHEET: evidence_df})
+        # One atomic write for the four sheets (was two consecutive writes).
+        _write_sheets(Path(result_path), {REVIEW_SHEET: review_df, REVIEW_LOG_SHEET: log_df,
+                                          DOCUMENTS_SHEET: docs_df, EVIDENCE_SHEET: evidence_df})
     return AnalysisOutcome(review_df, log_df, evidence_df, docs_df, backend)
 
 

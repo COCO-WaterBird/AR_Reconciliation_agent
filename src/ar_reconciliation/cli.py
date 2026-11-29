@@ -221,8 +221,11 @@ def evidence_main(argv: list[str] | None = None) -> int:
     if args.command == "decide":
         from ar_reconciliation.agent.workflow import record_decision
 
+        from ar_reconciliation.io.report_state import ensure_report
+
         record_decision(args.result, args.txn, args.decision, args.reviewer, args.notes)
         print(f"Recorded {args.decision.upper()} for {args.txn} by {args.reviewer}.")
+        ensure_report(Path(args.result))  # the workbook is opened directly after a CLI command
         return 0
     return 2
 

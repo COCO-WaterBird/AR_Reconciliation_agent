@@ -212,7 +212,9 @@ def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_pat
         expected = pd.read_csv(expected, keep_default_na=False)
     with tempfile.TemporaryDirectory(prefix="ar_benchmark_") as tmp:
         baseline_path = Path(tmp) / "baseline.xlsx"
-        run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False)
+        # The baseline workbook is only measured, never reported on.
+        run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False,
+                           build_report=False)
         result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
                                     verbose=verbose, enrichment_inputs=inputs, evidence_dir=evidence_dir)
         frame = comparison_frame(measure(baseline_path, expected), measure(output_path, expected))
