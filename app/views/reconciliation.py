@@ -54,6 +54,14 @@ display = frame[["Bank Receipt ID", "Customer Name", "Receipt Date", "Currency",
                  "Review Status"]].copy()
 display["Receipt Date"] = pd.to_datetime(display["Receipt Date"], errors="coerce")
 display["Invoices Applied"] = display["Invoices Applied"].replace("", "None")
+# Across runs, from the business ledger: confirmed, posted and still available.
+ledger_view = services.ledger_receipts()
+if not ledger_view.empty:
+    ledger_view = ledger_view[["Bank Receipt ID", "Confirmed Not Posted", "Posted", "Available to Allocate", "Posting Status"]]
+    ledger_view = ledger_view.assign(**{"Bank Receipt ID": ledger_view["Bank Receipt ID"].astype(str).str.upper()})
+    display = display.assign(_key=display["Bank Receipt ID"].astype(str).str.upper()).merge(
+        ledger_view.rename(columns={"Bank Receipt ID": "_key"}), on="_key", how="left").drop(columns="_key")
+    display["Posting Status"] = display["Posting Status"].fillna("Not Ready")
 
 st.caption(f"{len(display):,} of {len(results):,} receipts. Select a row to see its detail.")
 event = st.dataframe(display, hide_index=True, use_container_width=True, height=420, on_select="rerun",
@@ -64,6 +72,9 @@ event = st.dataframe(display, hide_index=True, use_container_width=True, height=
                          "Remaining Amount": c.money_col("Remaining Amount"),
                          "Invoices Applied": st.column_config.TextColumn("Matched Invoice(s)", width="medium"),
                          "Match Method": st.column_config.TextColumn(width="medium"),
+                         "Confirmed Not Posted": c.money_col("Confirmed Not Posted"),
+                         "Posted": c.money_col("Posted"),
+                         "Available to Allocate": c.money_col("Available"),
                      })
 st.download_button("Download Filtered Results (CSV)", csv_safe(display).to_csv(index=False).encode(),
                    file_name=f"reconciliation_{view_name.lower().replace(' ', '_')}_{model.run_id}.csv",

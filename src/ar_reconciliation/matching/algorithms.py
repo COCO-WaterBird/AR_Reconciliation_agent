@@ -33,17 +33,12 @@ from ar_reconciliation.matching.candidates import is_open_ar_row
 from ar_reconciliation.matching.models import AmbiguousMatch, CandidateInvoice, IncompleteSearch, MatchResult
 from ar_reconciliation.matching.subset_sum import find_subset_sums
 from ar_reconciliation.rules.policies import (
-    AMOUNT_TOLERANCE_CENTS,
     ENGINE_REVIEW_ONLY_SCENARIOS,
-    MAX_CANDIDATES_PER_BANK_RECEIPT,
-    MAX_PARTIAL_RESIDUAL_RATIO,
-    MIN_PARTIAL_RESIDUAL_CENTS,
     NAME_FALLBACK_SCENARIOS,
     PARTIAL_ALLOWANCE_SCENARIOS,
-    ROUNDING_TOLERANCE_CENTS,
-    SMALL_RESIDUAL_WRITE_OFF_CENTS,
     UNRESTRICTED_PARTIAL_SCENARIOS,
 )
+from ar_reconciliation.rules import policies as _policies  # configurable values, read at call time
 
 __all__ = [
     "assess_invoice_references",
@@ -220,7 +215,7 @@ def find_invoice_reference_match(
 
     diff_to_gross = target_gross_cents - referenced_total_cents
 
-    if scenario == "Rounding Variance" and abs(diff_to_gross) <= ROUNDING_TOLERANCE_CENTS:
+    if scenario == "Rounding Variance" and abs(diff_to_gross) <= _policies.ROUNDING_TOLERANCE_CENTS:
         return MatchResult(
             ar_indexes=[int(i) for i in inv_df.index],
             applied_cents=referenced_total_cents,
@@ -242,8 +237,8 @@ def find_invoice_reference_match(
         residual_allowed = scenario in UNRESTRICTED_PARTIAL_SCENARIOS or abs(
             residual_cents
         ) <= max(
-            MIN_PARTIAL_RESIDUAL_CENTS,
-            int(referenced_total_cents * MAX_PARTIAL_RESIDUAL_RATIO),
+            _policies.MIN_PARTIAL_RESIDUAL_CENTS,
+            int(referenced_total_cents * _policies.MAX_PARTIAL_RESIDUAL_RATIO),
         )
 
         if 0 < target_gross_cents < referenced_total_cents and residual_allowed:
@@ -288,7 +283,7 @@ def find_invoice_reference_match(
 
     if (
         scenario == "Small Residual Write-Off"
-        and abs(diff_to_gross) <= SMALL_RESIDUAL_WRITE_OFF_CENTS
+        and abs(diff_to_gross) <= _policies.SMALL_RESIDUAL_WRITE_OFF_CENTS
     ):
         return MatchResult(
             ar_indexes=[int(i) for i in inv_df.index],
@@ -327,13 +322,13 @@ def find_amount_combination_match(
     # Only invoices that can be part of a combination count towards the cap:
     # one larger than the receipt can never be.
     amounts = candidates_df["__ar_open_amount_cents"].astype(int)
-    candidates_df = candidates_df[(amounts > 0) & (amounts <= target_gross_cents + AMOUNT_TOLERANCE_CENTS)]
+    candidates_df = candidates_df[(amounts > 0) & (amounts <= target_gross_cents + _policies.AMOUNT_TOLERANCE_CENTS)]
     if candidates_df.empty:
         return None
     eligible = len(candidates_df)
-    truncated = eligible > MAX_CANDIDATES_PER_BANK_RECEIPT
+    truncated = eligible > _policies.MAX_CANDIDATES_PER_BANK_RECEIPT
     if truncated:
-        candidates_df = candidates_df.head(MAX_CANDIDATES_PER_BANK_RECEIPT)
+        candidates_df = candidates_df.head(_policies.MAX_CANDIDATES_PER_BANK_RECEIPT)
 
     candidates = [
         CandidateInvoice(
@@ -345,7 +340,7 @@ def find_amount_combination_match(
     ]
 
     solutions = find_subset_sums(
-        candidates, target_gross_cents, AMOUNT_TOLERANCE_CENTS, limit=2
+        candidates, target_gross_cents, _policies.AMOUNT_TOLERANCE_CENTS, limit=2
     )
     if not solutions:
         return None
@@ -363,7 +358,7 @@ def find_amount_combination_match(
         invoice_by_index = {c.ar_index: c.invoice_number for c in candidates}
         return IncompleteSearch(
             found=[invoice_by_index[i] for i in matched_indexes],
-            searched=MAX_CANDIDATES_PER_BANK_RECEIPT,
+            searched=_policies.MAX_CANDIDATES_PER_BANK_RECEIPT,
             eligible=eligible,
         )
 
@@ -414,8 +409,8 @@ def find_partial_combination_match(
         # only acceptable when the memo names the invoice explicitly, because
         # without a memo reference an invoice must not be consumed on a guess.
         if residual_cents <= max(
-            MIN_PARTIAL_RESIDUAL_CENTS,
-            int(invoice_cents * MAX_PARTIAL_RESIDUAL_RATIO),
+            _policies.MIN_PARTIAL_RESIDUAL_CENTS,
+            int(invoice_cents * _policies.MAX_PARTIAL_RESIDUAL_RATIO),
         ):
             plausible.append((int(idx), residual_cents))
 

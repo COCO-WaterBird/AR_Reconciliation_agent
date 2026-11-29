@@ -59,3 +59,9 @@ data/evidence/
 client_secret*.json
 gmail_token.json
 
+
+# Business ledger, mock ERP, UI workspace and saved rule versions (local state)
+data/ledger/
+data/mock_erp/
+data/workspace/
+data/rules/

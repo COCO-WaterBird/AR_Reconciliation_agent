@@ -47,6 +47,28 @@ with row2[3]:
           "Supplied files tie within this batch, per currency" if model.control_status.startswith("Passed")
           else "See Financial Controls")
 
+# --- Business ledger: across runs (confirmed, posted, still available) ---------------
+ledger_rows = services.ledger_receipts()
+if not ledger_rows.empty:
+    st.write("")
+
+    def per_currency(column: str) -> list[str]:
+        sums = ledger_rows.groupby("Currency")[column].sum()
+        return [fmt.money(v, cur) for cur, v in sums.items() if v] or ["None"]
+
+    row3 = st.columns(4)
+    with row3[0]:
+        c.kpi("Available to Allocate", per_currency("Available to Allocate"),
+              "Unapplied cash still open for matching (ledger)")
+    with row3[1]:
+        c.kpi("Confirmed Not Posted", per_currency("Confirmed Not Posted"),
+              f"{int((ledger_rows['Posting Status'] == 'Ready to Post').sum())} receipts ready to post")
+    with row3[2]:
+        c.kpi("Posted to ERP", per_currency("Posted"), "Mock ERP cash application")
+    with row3[3]:
+        failed = int((ledger_rows["Posting Status"] == "Posting Failed").sum())
+        c.kpi("Posting Failed", fmt.count(failed), "Retry on the Posting page" if failed else "No failed postings")
+
 st.write("")
 left, right = st.columns([5, 7])
 

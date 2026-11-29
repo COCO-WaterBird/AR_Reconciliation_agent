@@ -22,9 +22,9 @@ from ar_reconciliation.core.primitives import cents_to_money, format_money
 from ar_reconciliation.rules.policies import (
     AGENT_REVIEW_ONLY_SCENARIOS,
     HOLD_ONLY_SCENARIOS,
-    MAX_PARTIAL_RESIDUAL_RATIO,
     SCENARIO_TO_EXCEPTION_TYPE,
 )
+from ar_reconciliation.rules import policies as _policies
 
 __all__ = [
     "rules_backend_analyse",
@@ -87,7 +87,7 @@ def rules_backend_analyse(context: ExceptionContext) -> dict[str, Any]:
             proposed_residual = max(top.open_amount_cents - proposed_amount, 0)
             confidence = "High" if named_in_memo else "Medium"
             action = "Auto Match" if confidence == "High" else "Recommend Match"
-        elif ratio <= MAX_PARTIAL_RESIDUAL_RATIO and not ambiguous_tie:
+        elif ratio <= _policies.MAX_PARTIAL_RESIDUAL_RATIO and not ambiguous_tie:
             proposed_invoices = [top.invoice_number]
             proposed_amount = min(top.open_amount_cents, context.net_amount_cents)
             proposed_residual = max(top.open_amount_cents - proposed_amount, 0)

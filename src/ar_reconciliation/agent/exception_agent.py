@@ -246,10 +246,13 @@ def apply_approved_recommendations(
             "Processed At": _now_iso(),
         })
 
-    for index, row in review_df.loc[decisions.isin({"REJECT", "MORE_EVIDENCE"})].iterrows():
+    for index, row in review_df.loc[decisions.isin({"REJECT", "MORE_EVIDENCE", "DEFER"})].iterrows():
         # These decisions change nothing, so they are not part of the apply
         # log; they are kept as approval records.
-        if decisions[index] == "REJECT":
+        if decisions[index] == "DEFER":
+            approval_record(row, "DEFER", "Kept unapplied",
+                            "Deferred by the reviewer; the cash stays unapplied on account until new evidence arrives.")
+        elif decisions[index] == "REJECT":
             detail = "Rejected by the reviewer; nothing was applied and the receipt stays in review."
             approval_record(row, "REJECT", "Not applied", detail)
         else:
@@ -416,10 +419,15 @@ def apply_approved_recommendations(
             )
             continue
 
+        from ar_reconciliation.agent.context import _safe_cents
+        from ar_reconciliation.core.schema import OUT_LEDGER_RESERVED_COL
+
         remaining_by_index = {
             idx: max(
                 money_to_cents(ar.at[idx, AR_OPEN_AMOUNT_COL])
-                - money_to_cents(ar.at[idx, AR_APPLIED_AMOUNT_COL]),
+                - money_to_cents(ar.at[idx, AR_APPLIED_AMOUNT_COL])
+                # Reserved by earlier runs in the business ledger (0 without one).
+                - (_safe_cents(ar.at[idx, OUT_LEDGER_RESERVED_COL]) if OUT_LEDGER_RESERVED_COL in ar.columns else 0),
                 0,
             )
             for idx in target_indexes
@@ -450,7 +458,10 @@ def apply_approved_recommendations(
 
             previous = money_to_cents(ar.at[idx, AR_APPLIED_AMOUNT_COL])
             cumulative = previous + share
-            original_open = money_to_cents(ar.at[idx, AR_OPEN_AMOUNT_COL])
+            # Open for this run: the source balance less what earlier runs
+            # reserved in the business ledger (0 without a ledger).
+            original_open = money_to_cents(ar.at[idx, AR_OPEN_AMOUNT_COL]) - (
+                _safe_cents(ar.at[idx, OUT_LEDGER_RESERVED_COL]) if OUT_LEDGER_RESERVED_COL in ar.columns else 0)
             previous_txns = normalize_text(ar.at[idx, AR_MATCHED_TXN_COL])
             ar.at[idx, AR_MATCHED_TXN_COL] = (
                 f"{previous_txns}, {txn_id}" if previous_txns else txn_id
@@ -466,6 +477,17 @@ def apply_approved_recommendations(
             ar.at[idx, "Suggested Recon Status"] = (
                 "Reconciled" if cumulative >= original_open else "Pending Review"
             )
+            if share > 0:
+                audit.append({
+                    "Timestamp": _now_iso(), "Event": "AI match applied", "Bank Transaction ID": txn_id,
+                    "Resolution ID": "", "Invoice Number": normalize_text(ar.at[idx, AR_INVOICE_COL]),
+                    "Customer ID": normalize_text(ar.at[idx, AR_CUSTOMER_ID_COL]),
+                    "Open Before": cents_to_money(max(original_open - previous, 0)),
+                    "Cash Applied": cents_to_money(share), "Adjustment Amount": cents_to_money(0),
+                    "Adjustment Type": "", "Open After": cents_to_money(max(original_open - cumulative, 0)),
+                    "Supporting Documents": "", "Reviewer": normalize_text(row.get(REVIEW_REVIEWER_COL, "")) or normalize_text(reviewer),
+                    "Detail": "Approved single-amount recommendation",
+                })
 
         # --- Update the processed bank receipt --------------------------
         # The receipt leaves the review bucket.  Its gross amount is now

@@ -140,8 +140,15 @@ def comparison_frame(before: dict, after: dict) -> pd.DataFrame:
 
 
 def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_path: Path, inputs,
-                        expected: Path | pd.DataFrame | None = None, verbose: bool = False):
-    """Run baseline and enriched; write the comparison into the enriched workbook."""
+                        expected: Path | pd.DataFrame | None = None, verbose: bool = False,
+                        ledger=None, erp=None):
+    """
+    Run baseline and enriched; write the comparison into the enriched workbook.
+
+    With a business ledger the main (enriched) run goes through the ledger,
+    while the comparison is measured on two ledger-free runs - so the
+    before/after figures stay comparable however many runs the ledger has seen.
+    """
     from ar_reconciliation.services import run_reconciliation
 
     output_path = Path(output_path)
@@ -149,11 +156,22 @@ def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_pat
     if baseline_path.exists():
         baseline_path.unlink()
     run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False)
-    result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
-                                verbose=verbose, enrichment_inputs=inputs)
+    if ledger is not None:
+        from ar_reconciliation.services.lifecycle import new_run
+
+        measured_path = output_path.with_name(f"{output_path.stem}_enriched_only.xlsx")
+        if measured_path.exists():
+            measured_path.unlink()
+        run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=measured_path, verbose=False,
+                           enrichment_inputs=inputs)
+        result = new_run(bank_path, ar_path, output_path, ledger, erp, inputs, verbose=verbose)
+    else:
+        measured_path = output_path
+        result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
+                                    verbose=verbose, enrichment_inputs=inputs)
     if isinstance(expected, (str, Path)):
         expected = pd.read_csv(expected, keep_default_na=False)
-    frame = comparison_frame(measure(baseline_path, expected), measure(output_path, expected))
+    frame = comparison_frame(measure(baseline_path, expected), measure(measured_path, expected))
     with pd.ExcelWriter(output_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
         frame.to_excel(writer, sheet_name=COMPARISON_SHEET, index=False)
     from ar_reconciliation.io.report_views import refresh_report_views

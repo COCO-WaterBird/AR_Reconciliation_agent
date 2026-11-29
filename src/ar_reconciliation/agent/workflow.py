@@ -95,6 +95,9 @@ class ApplyOutcome:
     records: list[dict[str, Any]] = field(default_factory=list)
     audit: list[dict[str, Any]] = field(default_factory=list)
     failed_path: Path | None = None
+    #: Set when the business ledger refused the applications (nothing was written).
+    ledger_error: str = ""
+    ledger_items: int = 0
 
 
 def _store(evidence_dir: Path | None):
@@ -302,10 +305,46 @@ def _refresh_summary(summary_df: pd.DataFrame, controls: Any, review_df: pd.Data
     return summary
 
 
+def _ledger_entries(audit: list[dict[str, Any]], review_df: pd.DataFrame) -> list[dict[str, Any]]:
+    """The allocations this apply produced, per receipt, from its audit events."""
+    proposals = {normalize_key(r[REVIEW_BANK_TXN_COL]): r for _, r in review_df.iterrows()} if not review_df.empty else {}
+    entries: dict[str, dict[str, Any]] = {}
+    for event in audit:
+        kind_of = event.get("Event")
+        if kind_of not in {"Resolution applied", "AI match applied", "Deduction approved"}:
+            continue
+        txn = normalize_text(event.get("Bank Transaction ID", ""))
+        review_row = proposals.get(normalize_key(txn))
+        entry = entries.setdefault(normalize_key(txn), {
+            "receipt": txn, "items": [], "reviewer": normalize_text(event.get("Reviewer", "")),
+            "source": "REVIEW",
+            "reason": normalize_text(review_row.get(REVIEW_REVIEWER_NOTES_COL, "")) if review_row is not None else "",
+            "evidence": normalize_text(event.get("Supporting Documents", "")),
+            "original": (normalize_text(review_row.get("Proposed Allocations", "")) or
+                         normalize_text(review_row.get("Proposed Invoice Numbers", ""))) if review_row is not None else "",
+        })
+        invoice = normalize_text(event.get("Invoice Number", ""))
+        cash = money_to_cents(event.get("Cash Applied") or 0)
+        adjustment = money_to_cents(event.get("Adjustment Amount") or 0)
+        if kind_of == "Deduction approved":
+            # Same source as the engine's proposal, so the proposal itself is confirmed.
+            entry["items"].append({"invoice": invoice, "kind": "DEDUCTION", "amount": adjustment, "source": "STRUCTURED",
+                                   "method": normalize_text(event.get("Adjustment Type", ""))})
+            continue
+        if cash > 0:
+            entry["items"].append({"invoice": invoice, "kind": "CASH", "amount": cash, "method": kind_of})
+        if adjustment > 0:
+            kind = "DISCOUNT" if "discount" in normalize_text(event.get("Adjustment Type", "")).lower() else "DEDUCTION"
+            entry["items"].append({"invoice": invoice, "kind": kind, "amount": adjustment,
+                                   "method": normalize_text(event.get("Adjustment Type", ""))})
+    return [e for e in entries.values() if e["items"]]
+
+
 def apply_decisions(
     result_path: Path,
     evidence_dir: Path | None = None,
     reviewer: str = "",
+    ledger: Any | None = None,
 ) -> ApplyOutcome:
     """
     Apply the decisions in the review sheet and recalculate the controls.
@@ -392,6 +431,20 @@ def apply_decisions(
 
     # "Applied To AR" states what the result now contains, nothing else.
     review_df = sync_applied_flags(review_df, result_updated)
+
+    if ledger is not None:
+        # The ledger is recorded first, in one transaction: if it refuses (an
+        # allocation would exceed what is still available), nothing is written.
+        from ar_reconciliation.ledger import LedgerError
+
+        summary_frame = pd.read_excel(result_path, sheet_name="Summary")
+        run_rows = summary_frame.loc[summary_frame["Metric"].astype(str) == "Ledger Run ID", "Value"]
+        entries = _ledger_entries(outcome.audit, review_df)
+        try:
+            outcome.ledger_items = ledger.record_reviews(entries, run_id=str(run_rows.iloc[0]) if not run_rows.empty else "")
+        except LedgerError as exc:
+            outcome.ledger_error = str(exc)
+            return outcome
 
     if outcome.log:
         log_df = pd.concat([log_df, pd.DataFrame(outcome.log)], ignore_index=True)

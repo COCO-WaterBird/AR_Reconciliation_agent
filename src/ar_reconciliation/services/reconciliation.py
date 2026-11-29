@@ -32,6 +32,8 @@ from ar_reconciliation.core.primitives import (
     normalize_text,
 )
 from ar_reconciliation.core.schema import (
+    OUT_LEDGER_RESERVED_COL,
+    OUT_SETTLEMENT_FEE_COL,
     AR_CUSTOMER_ID_COL,
     AR_CUSTOMER_NAME_COL,
     AR_CURRENCY_COL,
@@ -190,6 +192,8 @@ class ReconciliationService:
         ar_path: Path | None = None,
         output_path: Path | None = None,
         enrichment_inputs: Any | None = None,
+        ledger: Any | None = None,
+        run_type: str = "NEW",
     ) -> None:
         #: Optional structured inputs (Customer Master, Contract Schedule,
         #: Remittance Advice).  ``None`` keeps the two-input workflow exactly
@@ -200,6 +204,13 @@ class ReconciliationService:
         self.output_path = (
             Path(output_path) if output_path is not None else RESULT_FILE
         )
+        #: Optional business ledger (ledger/store.py).  ``None`` keeps every run
+        #: self-contained, exactly as before.  With a ledger, what earlier runs
+        #: confirmed or posted is reserved and only the remainder is matched.
+        self.ledger = ledger
+        self.run_type = run_type
+        self.ledger_run_id = ""
+        self.rules: dict[str, Any] = {}
 
     # -- Source preparation ------------------------------------------------
 
@@ -439,6 +450,7 @@ class ReconciliationService:
         ar_df: pd.DataFrame,
         bank_df: pd.DataFrame,
         enrichment: dict[str, Any] | None = None,
+        allocation_sink: list | None = None,
     ) -> dict[str, Any]:
         """
         Match every receipt against the open AR.
@@ -466,6 +478,9 @@ class ReconciliationService:
         for bank_index, bank_row in bank_df.iterrows():
             # Skip rows already reconciled in source data (read-only check).
             if is_source_reconciled(bank_row[BANK_STATUS_COL]):
+                continue
+            # Fully allocated in earlier runs (business ledger): nothing left.
+            if bool(bank_row.get("__ledger_settled", False)):
                 continue
 
             target_gross_cents = int(bank_row["__gross_amount_cents"])
@@ -527,6 +542,23 @@ class ReconciliationService:
                     status="Exception",
                     candidate_info=candidate_info,
                 )
+                continue
+
+            # A Payment Settlement whose fee could not be recognised: the net
+            # amount must not be matched to another invoice by amount.
+            settlement_reason = normalize_text(bank_row.get("__settlement_review", ""))
+            if settlement_reason:
+                route_to_review(
+                    bank_df=bank_df,
+                    bank_index=bank_index,
+                    bank_row=bank_row,
+                    reason=settlement_reason,
+                    unmatched_rows=unmatched_bank_rows,
+                    scenario=scenario,
+                    extracted_invoices=extracted_invoices,
+                    candidate_info=candidate_info,
+                )
+                pending_review_count += 1
                 continue
 
             # Equal instalments against the same invoice are a legitimate
@@ -663,6 +695,7 @@ class ReconciliationService:
                     result=structured,
                     currency_key=currency_key,
                     close_invoice=structured.residual_cents == 0 and not enr.deductions,
+                    allocation_sink=allocation_sink,
                 )
                 matched_receipt_count += receipt_added
                 matched_invoice_count += invoice_added
@@ -771,8 +804,10 @@ class ReconciliationService:
                     )
                     continue
 
-                match_result = find_amount_combination_match(
-                    candidates_df, target_gross_cents
+                strategies = self.rules.get("strategies", {}) if self.rules else {}
+                match_result = (
+                    find_amount_combination_match(candidates_df, target_gross_cents)
+                    if strategies.get("amount_combination", True) else None
                 )
                 if isinstance(match_result, AmbiguousMatch):
                     # Several invoice sets explain the receipt equally (D1).
@@ -818,8 +853,9 @@ class ReconciliationService:
                 if match_result is None:
                     # Second chance: the scenario may legitimately leave a
                     # residual.
-                    match_result = find_partial_combination_match(
-                        candidates_df, target_gross_cents, scenario
+                    match_result = (
+                        find_partial_combination_match(candidates_df, target_gross_cents, scenario)
+                        if strategies.get("partial_combination", True) else None
                     )
                 if match_result is None:
                     reason = (
@@ -838,6 +874,23 @@ class ReconciliationService:
                         candidate_info=candidate_info,
                     )
                     continue
+
+            if (
+                _settlement_fee_cents(bank_row) > 0
+                and "Bank Fee" in match_result.method
+                and match_result.residual_cents == 0
+                and match_result.unapplied_cents == 0
+            ):
+                # The fee was recognised from a Payment Settlement under the
+                # versioned fee policy (evidence, company-borne, within limits),
+                # so the match is complete; only an unrecognised fee is reviewed.
+                import dataclasses
+
+                match_result = dataclasses.replace(
+                    match_result,
+                    method=match_result.method.replace("Bank Fee", "settlement fee recognised"),
+                    note=match_result.note + " Processing fee recognised from the payment settlement.",
+                )
 
             close_invoice = (
                 match_result.residual_cents == 0
@@ -876,6 +929,7 @@ class ReconciliationService:
                 result=match_result,
                 currency_key=bank_row["__currency_key"],
                 close_invoice=close_invoice,
+                allocation_sink=allocation_sink,
             )
             matched_receipt_count += receipt_added
             matched_invoice_count += invoice_added
@@ -951,6 +1005,12 @@ class ReconciliationService:
             ar_df[OUT_SUGGESTED_RECON_STATUS_COL] == "",
             OUT_SUGGESTED_RECON_STATUS_COL,
         ] = "Unmatched"
+        if OUT_LEDGER_RESERVED_COL in ar_df.columns:
+            # Fully allocated by earlier runs (ledger): not "Unmatched".
+            settled = (ar_df[OUT_SUGGESTED_RECON_STATUS_COL] == "Unmatched") & (
+                pd.to_numeric(ar_df[OUT_LEDGER_RESERVED_COL], errors="coerce").fillna(0) > 0
+            ) & (ar_df["__ar_open_amount_cents"] == 0)
+            ar_df.loc[settled, OUT_SUGGESTED_RECON_STATUS_COL] = "Previously Allocated"
 
         # --- Drop internal working columns before output ---
         helper_cols = [
@@ -964,6 +1024,8 @@ class ReconciliationService:
             "__invoice_key",
             "__memo_order",
             "__has_memo_invoice",
+            "__ledger_settled",
+            "__settlement_review",
             DQ_REASON_COL,
         ]
         ar_output = ar_df.drop(
@@ -1136,16 +1198,43 @@ class ReconciliationService:
         bank_df, ar_df = self.load_sources()
         bank_df, ar_df = self.prepare_frames(bank_df, ar_df)
 
+        # The configurable business policies in force (defaults = the
+        # historical constants); the version is recorded with the run.
+        from ar_reconciliation.rules.config import activate, load_rules
+
+        self.rules = activate(load_rules())
+
         if verbose:
             print("Starting reconciliation...")
 
-        enrichment = None
         inputs = self.enrichment_inputs
+        settlement_rows: list[dict[str, Any]] = []
+        if inputs is not None and getattr(inputs, "settlements", None) is not None and not inputs.settlements.empty:
+            # Payment Settlements (gross, fee, net) are applied before matching:
+            # a fee recognised under the fee policy lets AR be cleared at gross.
+            from ar_reconciliation.enrichment.settlement import apply_settlements
+
+            bank_df, settlement_rows = apply_settlements(bank_df, inputs.settlements, self.rules)
+
+        if self.ledger is not None:
+            self.ledger_run_id = self.ledger.start_run(
+                self.run_type, self.batch_id(), self.rules, bank_file=str(self.bank_path), ar_file=str(self.ar_path))
+            conflicts = self.ledger.register_sources(bank_df, ar_df, self.ledger_run_id)
+            if conflicts:
+                keys = bank_df[BANK_TRANSACTION_ID_COL].apply(normalize_key)
+                for txn, reason in conflicts.items():
+                    mask = keys == txn
+                    bank_df.loc[mask, DQ_REASON_COL] = bank_df.loc[mask, DQ_REASON_COL].astype(str).str.strip().apply(
+                        lambda prior, r=reason: f"{prior}; {r}" if prior else r)
+            bank_df, ar_df = self.ledger.reservations(bank_df, ar_df)
+
+        enrichment = None
         if inputs is not None and not inputs.empty:
             from ar_reconciliation.enrichment import build_enrichment
 
             enrichment = build_enrichment(bank_df, ar_df, inputs)
-        outcome = self.reconcile(ar_df=ar_df, bank_df=bank_df, enrichment=enrichment)
+        allocation_rows: list[dict[str, Any]] = []
+        outcome = self.reconcile(ar_df=ar_df, bank_df=bank_df, enrichment=enrichment, allocation_sink=allocation_rows)
         if inputs is not None:
             outcome["data_quality_rows"].extend(
                 {"Issue": f"{i['Issue']} (row {i['Row']})" if i.get("Row") else i["Issue"],
@@ -1163,6 +1252,8 @@ class ReconciliationService:
         )
         controls = compute_controls(ar_df, bank_df, invoice_col=AR_INVOICE_COL)
         if not controls.balanced:
+            if self.ledger is not None:
+                self.ledger.finish_run(self.ledger_run_id, "FAILED", summary={"cause": controls.describe_breaks()})
             failed_path = self._write_failed_diagnostics(
                 ar_df, bank_df, unmatched_bank_rows, data_quality_rows, controls
             )
@@ -1188,6 +1279,8 @@ class ReconciliationService:
                 *summary_rows(controls),
                 ["Output file", self.output_path.name],
                 *self._run_identity_rows(),
+                ["Rule Version", str(self.rules.get("version", ""))],
+                *([["Ledger Run ID", self.ledger_run_id], ["Run Type", self.run_type]] if self.ledger is not None else []),
                 [
                     "Note",
                     "All-currency lines are arithmetic sums of original-currency amounts "
@@ -1220,7 +1313,18 @@ class ReconciliationService:
                 self.output_path, pd.DataFrame(outcome["deduction_rows"], columns=DEDUCTION_COLUMNS)
             )
             frames[SOURCES_SHEET] = _sources_frame(inputs, enrichment or {}, bank_df)
+        if settlement_rows:
+            frames[SETTLEMENTS_SHEET] = pd.DataFrame(settlement_rows)
         self.write_workbook(frames)
+
+        if self.ledger is not None:
+            # Only a balanced run reaches the ledger.
+            counts = self.ledger.record_run(self.ledger_run_id, bank_df, allocation_rows, outcome["deduction_rows"])
+            self.ledger.finish_run(self.ledger_run_id, "COMPLETED", str(self.output_path), {
+                "matched_receipts": outcome["matched_receipt_count"],
+                "unmatched_receipts": len(unmatched_bank_rows),
+                **{f"allocations_{k}": v for k, v in counts.items()},
+            })
 
         if verbose:
             print("Done.")
@@ -1245,11 +1349,13 @@ def run_reconciliation(
     output_path: Path | None = None,
     verbose: bool = True,
     enrichment_inputs: Any | None = None,
+    ledger: Any | None = None,
+    run_type: str = "NEW",
 ) -> ReconciliationResult:
     """Run the deterministic reconciliation with the default paths."""
     service = ReconciliationService(
         bank_path=bank_path, ar_path=ar_path, output_path=output_path,
-        enrichment_inputs=enrichment_inputs,
+        enrichment_inputs=enrichment_inputs, ledger=ledger, run_type=run_type,
     )
     return service.run(verbose=verbose)
 
@@ -1258,6 +1364,7 @@ def run_reconciliation(
 # Structured evidence helpers
 # ---------------------------------------------------------------------------
 
+SETTLEMENTS_SHEET = "Payment Settlements"
 EVIDENCE_SOURCE_COL = "Evidence Source"
 STRUCTURED_EVIDENCE_COL = "Structured Evidence"
 DEDUCTIONS_SHEET = "Proposed Deductions"
@@ -1267,6 +1374,13 @@ DEDUCTION_COLUMNS = [
     "Deduction Amount", "Deduction Code", "Deduction Reason", "Authorization", "Authorization Rule",
     "Source", "Decision", "Reviewer", "Decision Timestamp", "Reviewer Notes", "Applied",
 ]
+
+
+def _settlement_fee_cents(bank_row: pd.Series) -> int:
+    try:
+        return money_to_cents(bank_row.get(OUT_SETTLEMENT_FEE_COL, 0) or 0)
+    except Exception:
+        return 0
 
 
 def _record_evidence(bank_df: pd.DataFrame, bank_index: Any, enr: Any) -> None:

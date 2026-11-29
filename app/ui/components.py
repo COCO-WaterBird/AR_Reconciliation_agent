@@ -14,8 +14,9 @@ def badge(status: str) -> str:
     """A status badge as HTML: color plus the status word."""
     word = str(status or "").strip()
     key = word.upper()
-    if key.startswith("PENDING ("):
-        key = "PENDING"
+    if " (" in key and key not in STATUS_COLORS:
+        # "Failed (3 receipts)", "Completed (12 posted)" take their base status colour.
+        key = key.split(" (")[0]
     if key.startswith("NOT INTEGRATED"):
         key = "NOT INTEGRATED"
     background, color = STATUS_COLORS.get(key, ("#E2E8F0", "#1F2937"))

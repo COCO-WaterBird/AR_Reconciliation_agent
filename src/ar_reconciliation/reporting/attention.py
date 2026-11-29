@@ -145,7 +145,9 @@ def management_attention(
                 if statuses is not None and not statuses.empty:
                     group = statuses[statuses["Currency"] == row["Currency"]]
                     positive = group[group["gross"] > 0]
-                    denominator = int(((positive["skipped"] == 0)).sum())
+                    # Receipts in the rate base: not wholly reconciled before this run
+                    # (in the source, or reserved by earlier runs in the business ledger).
+                    denominator = int((positive["skipped"] < positive["gross"]).sum())
                     held_or_unapplied = (positive["held"] + positive["unapplied"]).astype("int64")
                     contributing = positive[held_or_unapplied > 0]
                     ids = list(contributing["Bank Transaction ID"])

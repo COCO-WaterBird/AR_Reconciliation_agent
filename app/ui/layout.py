@@ -50,8 +50,29 @@ def workflow_statuses() -> list[tuple[str, str]]:
         ("AI Investigation", f"Completed ({len(review)} receipts)" if investigated else "Not Started"),
         ("Exception Review", model.review_status),
         ("Approval", approval),
-        ("ERP Posting", "Not Integrated"),
+        ("ERP Posting", _posting_status()),
     ]
+
+
+def _posting_status() -> str:
+    """Mock ERP posting state from the business ledger."""
+    try:
+        led = services.ledger()
+        led.refresh_ready()
+        rows = led.receipt_rows()
+    except Exception:
+        return "Not Started"
+    statuses = [r["posting_status"] for r in rows]
+    failed = statuses.count("Posting Failed")
+    ready = statuses.count("Ready to Post")
+    posted = statuses.count("Posted")
+    if failed:
+        return f"Failed ({failed} receipts)"
+    if ready:
+        return f"Pending ({ready} ready)"
+    if posted:
+        return f"Completed ({posted} posted, Mock ERP)"
+    return "Not Started"
 
 
 def header(title: str, description: str, show_status: bool = True) -> None:

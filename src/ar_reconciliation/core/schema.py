@@ -95,6 +95,8 @@ __all__ = [
     "OUT_APPROVED_ADJUSTMENT_COL",
     "OUT_APPROVED_ADJUSTMENT_TYPE_COL",
     "OUT_RESOLUTION_ID_COL",
+    "OUT_LEDGER_RESERVED_COL",
+    "OUT_SETTLEMENT_FEE_COL",
     "BANK_SUPPORTING_DOCS_COL",
     # Evidence and audit sheets
     "DOCUMENTS_SHEET",
@@ -208,7 +210,8 @@ REVIEW_REVIEWER_COL = "Reviewer"
 REVIEW_DECISION_TS_COL = "Decision Timestamp"
 
 #: The decisions a reviewer may enter in the Approval column.
-REVIEW_DECISIONS = ("APPROVE", "REJECT", "MORE_EVIDENCE")
+#: DEFER keeps the receipt unapplied on account (no allocation) until new evidence arrives.
+REVIEW_DECISIONS = ("APPROVE", "REJECT", "MORE_EVIDENCE", "DEFER")
 
 # ===== Evidence-based resolution columns on the output sheets =====
 #: The part of the applied cash that came from an approved AI resolution, so
@@ -218,6 +221,13 @@ OUT_AI_APPLIED_AMOUNT_COL = "AI-Resolved Applied Amount"
 OUT_APPROVED_ADJUSTMENT_COL = "Approved Adjustment Amount"
 OUT_APPROVED_ADJUSTMENT_TYPE_COL = "Approved Adjustment Type"
 OUT_RESOLUTION_ID_COL = "Resolution ID"
+#: Amount already reserved by the business ledger in earlier runs (confirmed or
+#: posted allocations).  Written on receipts and invoices only when a ledger is
+#: attached; the controls count it so a re-run still ties.
+OUT_LEDGER_RESERVED_COL = "Ledger Reserved Amount"
+#: A processing / channel fee recognised from a Payment Settlement (gross =
+#: bank amount + this fee).  Written only when settlements are supplied.
+OUT_SETTLEMENT_FEE_COL = "Recognized Settlement Fee"
 BANK_SUPPORTING_DOCS_COL = "Supporting Documents"
 
 # ===== Evidence and audit sheets =====

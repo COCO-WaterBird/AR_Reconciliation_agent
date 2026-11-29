@@ -20,9 +20,9 @@ from ar_reconciliation.rules.policies import (
     CONFIDENCE_LEVELS,
     EXCEPTION_TYPES,
     HOLD_ONLY_SCENARIOS,
-    MAX_PARTIAL_RESIDUAL_RATIO,
     RECOMMENDED_ACTIONS,
 )
+from ar_reconciliation.rules import policies as _policies
 
 __all__ = ["validate_recommendation", "max_appliable_cents"]
 
@@ -229,7 +229,7 @@ def validate_recommendation(
             valid_invoice_numbers[i.upper()].open_amount_cents
             for i in proposed_invoices
         )
-        if proposed_residual_cents > smallest_open * MAX_PARTIAL_RESIDUAL_RATIO:
+        if proposed_residual_cents > smallest_open * _policies.MAX_PARTIAL_RESIDUAL_RATIO:
             if recommended_action == "Auto Match":
                 notes.append(
                     "the proposed residual is too large for an automatic match; downgraded to "

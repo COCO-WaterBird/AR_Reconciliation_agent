@@ -104,7 +104,9 @@ def check_source(role: str, name: str, data: bytes) -> FileCheck:
 
 
 SAMPLE_SOURCES = {"Use Synthetic Sample Data", "Use Synthetic Enriched Demo"}
-STRUCTURED_KINDS = ("Customer Master", "Contract Schedule", "Remittance Advice")
+STRUCTURED_KINDS = ("Customer Master", "Contract Schedule", "Remittance Advice", "Payment Settlement")
+_STRUCTURED_KEYWORD = {"Customer Master": "customer_master", "Contract Schedule": "contracts",
+                       "Remittance Advice": "remittances", "Payment Settlement": "settlements"}
 
 
 def enriched_demo_files() -> dict[str, tuple[str, bytes]]:
@@ -120,8 +122,7 @@ def check_structured(kind: str, name: str, data: bytes):
     """Validate one structured input with the engine's own loader."""
     from ar_reconciliation.enrichment import load_inputs
 
-    keyword = {"Customer Master": "customer_master", "Contract Schedule": "contracts",
-               "Remittance Advice": "remittances"}[kind]
+    keyword = _STRUCTURED_KEYWORD[kind]
     inputs = load_inputs(**{keyword: data}, labels={kind: name})
     return inputs.sources[0] if inputs.sources else {}, inputs.issues
 
@@ -142,12 +143,11 @@ def structured_detail(kind: str, name: str, data: bytes) -> StructuredCheck:
     """Validate one structured input with the engine's loader and keep the rows it will use."""
     from ar_reconciliation.enrichment import load_inputs
 
-    keyword = {"Customer Master": "customer_master", "Contract Schedule": "contracts",
-               "Remittance Advice": "remittances"}[kind]
+    keyword = _STRUCTURED_KEYWORD[kind]
     inputs = load_inputs(**{keyword: data}, labels={kind: name})
     source = inputs.sources[0] if inputs.sources else {}
     frame = {"customer_master": inputs.customers, "contracts": inputs.contracts,
-             "remittances": inputs.remittances}[keyword]
+             "remittances": inputs.remittances, "settlements": inputs.settlements}[keyword]
     frame = frame.drop(columns=[c for c in frame.columns if str(c).endswith("_cents")]) if frame is not None else pd.DataFrame()
     return StructuredCheck(kind, name, int(source.get("Rows", 0)), int(source.get("Rows Used", 0)),
                            source.get("Status", "Invalid"), list(inputs.issues), frame)
@@ -224,18 +224,18 @@ def run(bank: tuple[str, bytes] | None, ar: tuple[str, bytes] | None, source: st
             from ar_reconciliation.enrichment import load_inputs
             from ar_reconciliation.enrichment.comparison import run_with_comparison
 
-            keyword = {"Customer Master": "customer_master", "Contract Schedule": "contracts",
-                       "Remittance Advice": "remittances"}
-            inputs = load_inputs(**{keyword[k]: v[1] for k, v in structured.items()},
+            inputs = load_inputs(**{_STRUCTURED_KEYWORD[k]: v[1] for k, v in structured.items()},
                                  labels={k: v[0] for k, v in structured.items()})
             if source == "Use Synthetic Enriched Demo":
                 from ar_reconciliation.config import SAMPLE_DIR
 
                 expected = SAMPLE_DIR / "enriched" / "expected_matches.csv"
-            result, _ = run_with_comparison(bank_path, ar_path, state.result_path(), inputs, expected)
+            result, _ = run_with_comparison(bank_path, ar_path, state.result_path(), inputs, expected,
+                                            ledger=ledger(), erp=erp())
         else:
-            result = run_reconciliation(bank_path=bank_path, ar_path=ar_path,
-                                        output_path=state.result_path(), verbose=False)
+            from ar_reconciliation.services.lifecycle import new_run
+
+            result = new_run(bank_path, ar_path, state.result_path(), ledger(), erp())
         label = {"Use Synthetic Sample Data": "Synthetic Sample Data",
                  "Use Synthetic Enriched Demo": "Synthetic Enriched Demo"}.get(source, "Uploaded Files")
         info = {
@@ -246,10 +246,15 @@ def run(bank: tuple[str, bytes] | None, ar: tuple[str, bytes] | None, source: st
             "ran_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             "controls_balanced": result.controls.balanced if result.controls else None,
         }
+        latest = ledger().latest_run() or {}
+        info["ledger_run_id"] = latest.get("run_id", "")
+        info["run_type"] = latest.get("run_type", "NEW")
+        _archive_run(info["ledger_run_id"])
         st.session_state.run = info
         clear_run_scoped_state()
         st.session_state.selected_txn = None
         st.session_state.run_history = st.session_state.run_history + [info]
+        state.save_run(info)
         return True, "Reconciliation completed."
     except ValueError as exc:
         message = str(exc)
@@ -454,11 +459,14 @@ def apply_approved() -> tuple[bool, str, Any]:
     st.session_state.busy = True
     try:
         outcome = apply_decisions(state.result_path(), evidence_dir=state.evidence_dir(),
-                                  reviewer=st.session_state.get("reviewer", ""))
+                                  reviewer=st.session_state.get("reviewer", ""), ledger=ledger())
         if outcome.failed_path is not None:
             return False, "A financial control did not balance. Nothing was applied.", outcome
+        if outcome.ledger_error:
+            return False, f"The business ledger refused the application; nothing was written. {outcome.ledger_error}", outcome
         return True, (f"{outcome.applied_count} approved resolutions applied; "
-                      f"{outcome.rejected_count} rejected by validation."), outcome
+                      f"{outcome.rejected_count} rejected by validation; "
+                      f"{outcome.ledger_items} allocation(s) confirmed in the ledger."), outcome
     except Exception:
         return False, "The approved resolutions could not be applied.", None
     finally:
@@ -622,3 +630,179 @@ def overall_exposure() -> pd.DataFrame:
     from ar_reconciliation.reporting.attention import overall_exposure as _overall
 
     return _overall(model().attention)
+
+
+# ---------------------------------------------------------------------------
+# Business ledger, mock ERP and rules (continuous reconciliation)
+# ---------------------------------------------------------------------------
+
+def ledger():
+    """The workspace's business ledger (SQLite); opened per call, nothing cached."""
+    from ar_reconciliation.ledger import Ledger
+
+    return Ledger(state.workspace() / "ledger.db")
+
+
+def erp():
+    """The workspace's mock ERP (SQLite, its own file)."""
+    from ar_reconciliation.erp import MockERP
+
+    return MockERP(state.workspace() / "mock_erp.db")
+
+
+def _archive_run(run_id: str) -> None:
+    """Keep a copy of every run's workbook (Run History); the current one stays in place."""
+    import shutil
+
+    if run_id and state.result_path().exists():
+        target = state.workspace() / "runs" / f"{run_id}.xlsx"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(state.result_path(), target)
+
+
+def reprocess_run() -> tuple[bool, str]:
+    """Reprocess Exceptions: unresolved remainder against the ERP's current open AR."""
+    from ar_reconciliation.services.lifecycle import reprocess
+
+    if st.session_state.get("busy"):
+        return False, "Another operation is running."
+    st.session_state.busy = True
+    try:
+        result = reprocess(state.result_path(), ledger(), erp(), state.workspace())
+        latest = ledger().latest_run() or {}
+        _archive_run(latest.get("run_id", ""))
+        info = dict(st.session_state.run or {})
+        info.update({"ledger_run_id": latest.get("run_id", ""), "run_type": "REPROCESS",
+                     "ran_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                     "controls_balanced": result.controls.balanced if result.controls else None})
+        info.setdefault("source", "Reprocess")
+        st.session_state.run = info
+        clear_run_scoped_state()  # a reprocess is a new run: drop the old drill-down and selections
+        state.save_run(info)
+        return True, (f"Reprocessed: {result.matched_receipt_count} receipts matched on their remaining balance; "
+                      f"{result.unmatched_count} still need review.")
+    except ValueError as exc:
+        return False, str(exc).split("\n")[0]
+    except Exception:
+        return False, FRIENDLY_ERROR
+    finally:
+        st.session_state.busy = False
+
+
+def ledger_receipts() -> pd.DataFrame:
+    led = ledger()
+    led.refresh_ready()
+    rows = led.receipt_rows()
+    columns = {"receipt_id": "Bank Receipt ID", "currency": "Currency", "gross": "Gross Payment", "net": "Net Settlement",
+               "fee": "Fee Stated", "fee_recognized": "Fee Recognised", "eligible": "Eligible for AR",
+               "confirmed": "Confirmed Not Posted", "posted": "Posted", "available": "Available to Allocate",
+               "unexplained": "Unexplained Difference", "proposed": "Proposed (Not Reserved)",
+               "matching_status": "Ledger Matching Status", "posting_status": "Posting Status"}
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return pd.DataFrame(columns=list(columns.values()))
+    frame = frame.rename(columns=columns)[list(columns.values())]
+    for column in ("Gross Payment", "Net Settlement", "Fee Stated", "Fee Recognised", "Eligible for AR",
+                   "Confirmed Not Posted", "Posted", "Available to Allocate", "Unexplained Difference",
+                   "Proposed (Not Reserved)"):
+        frame[column] = frame[column] / 100
+    return frame
+
+
+def ledger_allocations(txn: str | None = None, statuses: list[str] | None = None) -> pd.DataFrame:
+    frame = pd.DataFrame(ledger().allocations(txn, statuses))
+    if frame.empty:
+        return frame
+    frame["Amount"] = frame["amount_cents"] / 100
+    return frame.rename(columns={"allocation_id": "Allocation ID", "receipt_id": "Receipt", "invoice_id": "Invoice",
+                                 "kind": "Kind", "currency": "Currency", "status": "Status", "source": "Source",
+                                 "method": "Method", "reviewer": "Reviewer", "reviewed_at": "Reviewed At",
+                                 "reason": "Reason", "original_proposal": "Original Proposal", "run_id": "Run",
+                                 "posting_key": "Posting Key"})
+
+
+def confirm_receipt(txn: str, reason: str) -> tuple[bool, str]:
+    from ar_reconciliation.ledger import LedgerError
+
+    reviewer = normalize_text(st.session_state.get("reviewer"))
+    if not reviewer:
+        return False, "Enter your name as reviewer in Settings first."
+    try:
+        count = ledger().confirm_proposals(txn, reviewer, reason)
+        return True, f"{count} proposed allocation(s) confirmed; they move to the posting queue once ready."
+    except LedgerError as exc:
+        return False, str(exc)
+
+
+def withdraw_receipt(txn: str, reason: str) -> tuple[bool, str]:
+    from ar_reconciliation.ledger import LedgerError
+
+    reviewer = normalize_text(st.session_state.get("reviewer"))
+    if not reviewer:
+        return False, "Enter your name as reviewer in Settings first."
+    try:
+        count = ledger().cancel_unposted(txn, reviewer, reason)
+        return True, f"{count} unposted allocation(s) withdrawn; the amount is available again. Posted ones are unchanged."
+    except LedgerError as exc:
+        return False, str(exc)
+
+
+def posting_queue() -> pd.DataFrame:
+    led = ledger()
+    led.refresh_ready()
+    return ledger_allocations(statuses=["READY_TO_POST", "POSTING_FAILED"])
+
+
+def post_selected(allocation_ids: list[str]) -> tuple[bool, str]:
+    from ar_reconciliation.ledger import LedgerError
+    from ar_reconciliation.services.lifecycle import post
+
+    user = normalize_text(st.session_state.get("reviewer"))
+    if not user:
+        return False, "Enter your name as reviewer in Settings before posting."
+    if st.session_state.get("busy"):
+        return False, "Another operation is running."
+    st.session_state.busy = True
+    try:
+        batch_id, counts = post(ledger(), erp(), allocation_ids, user)
+        return counts["failed"] == 0 and counts["unknown"] == 0, (
+            f"Batch {batch_id}: {counts['posted']} posted, {counts['already_posted']} already posted (not repeated), "
+            f"{counts['failed']} failed, {counts['unknown']} outcome unknown (use Sync with ERP).")
+    except LedgerError as exc:
+        return False, str(exc)
+    finally:
+        st.session_state.busy = False
+
+
+def retry_batch(batch_id: str) -> tuple[bool, str]:
+    from ar_reconciliation.services.lifecycle import retry
+
+    counts = retry(ledger(), erp(), batch_id)
+    return counts["failed"] == 0, f"Retry of {batch_id}: {counts['posted']} posted, {counts['failed']} still failed."
+
+
+def sync_erp() -> tuple[bool, str]:
+    from ar_reconciliation.services.lifecycle import sync
+
+    fixed = sync(ledger(), erp())
+    return True, f"{fixed} interrupted posting line(s) resolved from the ERP's records."
+
+
+def rules_config() -> dict[str, Any]:
+    from ar_reconciliation.rules.config import load_rules
+
+    return load_rules()
+
+
+def save_rules_config(rules: dict[str, Any]) -> tuple[bool, str]:
+    from ar_reconciliation.rules.config import activate, save_rules
+
+    author = normalize_text(st.session_state.get("reviewer"))
+    if not author:
+        return False, "Enter your name as reviewer in Settings before changing a policy."
+    try:
+        saved = save_rules(rules, author)
+        activate(saved)
+        return True, f"Saved as version {saved['version']}. New runs use it; past runs keep the version they used."
+    except ValueError as exc:
+        return False, str(exc)

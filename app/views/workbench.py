@@ -75,6 +75,9 @@ queue = pd.DataFrame({
     "Required Action": [policies[t].required_action if t in policies else a
                         for t, a in zip(exceptions["Bank Receipt ID"], exceptions["Recommended Action"])],
     "Receipt Date": pd.to_datetime(exceptions["Receipt Date"], errors="coerce"),
+    # Exception aging: days from the receipt to the run's aging date (latest bank date).
+    "Days Open": (pd.Timestamp(model.as_of) - pd.to_datetime(exceptions["Receipt Date"], errors="coerce")).dt.days
+    if model.as_of else None,
     "Receipt Amount": exceptions["receipt_cents"] / 100,
     # Invoices named in the receipt's memo (structured, extracted) - not an applied allocation.
     "Memo Invoices": exceptions["Related Invoice ID"].astype(object).fillna("").astype(str).replace("None referenced", ""),
@@ -210,6 +213,18 @@ actions[4].download_button("Export Queue (CSV)", csv_safe(display).to_csv(index=
                            file_name=f"exception_queue_{model.run_id}.csv", mime="text/csv", use_container_width=True)
 st.caption("Investigation proposes resolutions only. Nothing is approved or applied until a reviewer acts on each "
            "receipt, and the financial policy can block an approval.")
+reprocess_cols = st.columns([1.8, 5])
+reprocess_clicked = reprocess_cols[0].button(
+    "Reprocess Exceptions", disabled=st.session_state.busy, use_container_width=True,
+    help="Re-match only what is still unresolved, on each receipt's remaining amount, against the ERP's current "
+         "open AR. Confirmed and posted allocations are kept and never re-matched.")
+reprocess_cols[1].caption("Use after new evidence, a corrected structured file, a withdrawn allocation or an ERP "
+                          "posting. A new period's files go through Data Import (New Reconciliation Run).")
+if reprocess_clicked:
+    with st.spinner("Reprocessing unresolved receipts..."):
+        ok, message = services.reprocess_run()
+    state.flash(message, "success" if ok else "error")
+    st.rerun()
 
 if open_clicked:
     st.session_state.selected_txn = selected[0]
