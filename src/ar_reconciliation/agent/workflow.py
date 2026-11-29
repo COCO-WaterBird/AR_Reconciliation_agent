@@ -250,6 +250,18 @@ def record_decision(
     review.loc[mask, REVIEW_REVIEWER_COL] = normalize_text(reviewer)
     review.loc[mask, REVIEW_DECISION_TS_COL] = timestamp or _now_iso()
     review.loc[mask, REVIEW_REVIEWER_NOTES_COL] = normalize_text(notes)
+    # Bind an approval to the exact proposal and batch on screen now; any
+    # later change to the proposal or the data voids it (approvals.py).
+    from ar_reconciliation.core.approvals import REVIEW_APPROVED_FP_COL, read_batch_id, row_fingerprint
+
+    if REVIEW_APPROVED_FP_COL not in review.columns:
+        review[REVIEW_APPROVED_FP_COL] = ""
+    review[REVIEW_APPROVED_FP_COL] = review[REVIEW_APPROVED_FP_COL].astype(object).where(
+        review[REVIEW_APPROVED_FP_COL].notna(), "")
+    row = review.loc[mask].iloc[0]
+    review.loc[mask, REVIEW_APPROVED_FP_COL] = (
+        row_fingerprint(row, read_batch_id(Path(result_path))) if canonical == "APPROVE" else ""
+    )
     _write_sheets(Path(result_path), {REVIEW_SHEET: review})
 
 
@@ -314,6 +326,27 @@ def apply_decisions(
 
     deductions_df = _read_sheet(result_path, DEDUCTIONS_SHEET, []) if _has_sheet(result_path, DEDUCTIONS_SHEET) else None
 
+    from ar_reconciliation.core.approvals import (
+        REVIEW_APPROVED_FP_COL,
+        approval_check,
+        read_batch_id,
+        row_fingerprint,
+        sync_applied_flags,
+    )
+    from ar_reconciliation.agent.exception_agent import _decision
+
+    batch = read_batch_id(result_path)
+    # An approval typed into the sheet is bound on its first apply: from then
+    # on, an edit to the proposal or a change of batch voids it.
+    if REVIEW_APPROVED_FP_COL not in review_df.columns:
+        review_df[REVIEW_APPROVED_FP_COL] = ""
+    review_df[REVIEW_APPROVED_FP_COL] = review_df[REVIEW_APPROVED_FP_COL].astype(object).where(
+        review_df[REVIEW_APPROVED_FP_COL].notna(), "")
+    for index, row in review_df.iterrows():
+        if (_decision(row.get(REVIEW_APPROVAL_COL)) == "APPROVE" and not normalize_text(row[REVIEW_APPROVED_FP_COL])
+                and approval_check(row, batch)[0]):
+            review_df.at[index, REVIEW_APPROVED_FP_COL] = row_fingerprint(row, batch)
+
     outcome = ApplyOutcome()
     ar_updated, result_updated, outcome.log = apply_approved_recommendations(
         result_df=result_df,
@@ -323,6 +356,7 @@ def apply_decisions(
         reviewer=reviewer,
         records=outcome.records,
         audit=outcome.audit,
+        batch=batch,
     )
     if deductions_df is not None and not deductions_df.empty:
         ar_updated, result_updated, deductions_df, deduction_log = apply_deduction_decisions(
@@ -350,12 +384,14 @@ def apply_decisions(
             ar_updated.to_excel(writer, index=False, sheet_name="Reconciled Open AR")
             result_updated.to_excel(writer, index=False, sheet_name="Processed Bank Receipts")
             pd.DataFrame(outcome.log).to_excel(writer, index=False, sheet_name="AI Exception Log")
+        from ar_reconciliation.io.workbook import apply_workbook_formatting
+
+        apply_workbook_formatting(failed)  # also neutralizes formula text
         outcome.failed_path = failed
         return outcome
 
-    review_df[REVIEW_APPLIED_COL] = review_df[REVIEW_APPLIED_COL].astype(object)
-    applied_mask = review_df[REVIEW_BANK_TXN_COL].apply(normalize_key).isin(applied_txns)
-    review_df.loc[applied_mask, REVIEW_APPLIED_COL] = "Yes"
+    # "Applied To AR" states what the result now contains, nothing else.
+    review_df = sync_applied_flags(review_df, result_updated)
 
     if outcome.log:
         log_df = pd.concat([log_df, pd.DataFrame(outcome.log)], ignore_index=True)

@@ -156,10 +156,14 @@ def structured_detail(kind: str, name: str, data: bytes) -> StructuredCheck:
 @st.cache_data(show_spinner=False, max_entries=8)
 def import_scope(bank: bytes | None, ar: bytes | None) -> dict[str, Any]:
     """What the files cover: receipt period, bank accounts, business units, currencies (read-only facts)."""
-    scope: dict[str, Any] = {"period": None, "accounts": [], "units": [], "currencies": {}}
+    from ar_reconciliation.reporting.scope import batch_scope
+
+    scope: dict[str, Any] = {"period": None, "accounts": [], "units": [], "currencies": {},
+                             "ar_as_of": None, "ar_as_of_basis": "", "warnings": []}
+    bank_frame = ar_frame = None
     if bank:
         try:
-            frame = pd.read_excel(io.BytesIO(bank), sheet_name=BANK_SHEET)
+            frame = bank_frame = pd.read_excel(io.BytesIO(bank), sheet_name=BANK_SHEET)
             if "Value Date" in frame.columns:
                 dates = pd.to_datetime(frame["Value Date"], errors="coerce").dropna()
                 if not dates.empty:
@@ -172,11 +176,14 @@ def import_scope(bank: bytes | None, ar: bytes | None) -> dict[str, Any]:
             pass
     if ar:
         try:
-            frame = pd.read_excel(io.BytesIO(ar), sheet_name=AR_SHEET)
+            frame = ar_frame = pd.read_excel(io.BytesIO(ar), sheet_name=AR_SHEET)
             if "Business Unit" in frame.columns:
                 scope["units"] = sorted(frame["Business Unit"].dropna().astype(str).unique())
         except Exception:  # noqa: BLE001
             pass
+    if bank_frame is not None or ar_frame is not None:
+        checked = batch_scope(bank_frame, ar_frame)
+        scope.update(ar_as_of=checked.ar_as_of, ar_as_of_basis=checked.ar_as_of_basis, warnings=checked.warnings)
     return scope
 
 

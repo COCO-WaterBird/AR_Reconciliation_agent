@@ -65,3 +65,19 @@ class AmbiguousMatch:
     """
 
     alternatives: list[list[str]]
+
+
+@dataclass(frozen=True)
+class IncompleteSearch:
+    """
+    A combination was found, but only within a capped part of the candidates.
+
+    The search stops at ``searched`` of ``eligible`` invoices for performance,
+    so a combination found there cannot prove it is the only one: another
+    equal combination may use invoices outside the cap.  Without independent
+    evidence the receipt goes to review.
+    """
+
+    found: list[str]
+    searched: int
+    eligible: int

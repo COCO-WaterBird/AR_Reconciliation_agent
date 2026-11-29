@@ -471,9 +471,11 @@ class TestDecisionsAndApplication:
         mask = review["Bank Transaction ID"] == "R-MULTI"
         review.loc[mask, "Proposed Allocations"] = "INV-1001: 1,000.00; INV-1002: 500.00"
         agent.write_review_sheet(result, review, pd.read_excel(result, sheet_name="AI Exception Log"))
+        # The edited proposal is approved again, so the revalidation itself is what rejects it.
+        record_decision(result, "R-MULTI", "APPROVE", "A. Analyst", "edited")
         outcome = apply_decisions(result, evidence_dir=evidence)
         entry = next(e for e in outcome.log if e["Bank Transaction ID"] == "R-MULTI")
-        assert entry["Outcome"] == "Rejected"
+        assert entry["Outcome"] == "Rejected" and "no longer valid" not in entry["Detail"]
         assert money_to_cents(_ar_row(result, "INV-1002")["Applied Amount"]) == 0
 
     def test_reviewer_edit_within_limits_is_revalidated_and_applied(self, decided):
@@ -482,6 +484,13 @@ class TestDecisionsAndApplication:
         mask = review["Bank Transaction ID"] == "R-MULTI"
         review.loc[mask, "Proposed Allocations"] = "INV-1001: 1,000.00; INV-1002: 250.00"
         agent.write_review_sheet(result, review, pd.read_excel(result, sheet_name="AI Exception Log"))
+        # Edited after the approval: the old approval no longer authorises it.
+        outcome = apply_decisions(result, evidence_dir=evidence)
+        entry = next(e for e in outcome.log if e["Bank Transaction ID"] == "R-MULTI")
+        assert entry["Outcome"] == "Rejected" and "changed after it was approved" in entry["Detail"]
+        assert money_to_cents(_ar_row(result, "INV-1001")["Applied Amount"]) == 0
+        # Approved again as edited: revalidated and applied.
+        record_decision(result, "R-MULTI", "APPROVE", "A. Analyst", "edited within limits")
         outcome = apply_decisions(result, evidence_dir=evidence)
         entry = next(e for e in outcome.log if e["Bank Transaction ID"] == "R-MULTI")
         assert entry["Outcome"] == "Applied" and "edited by the reviewer" in entry["Detail"]

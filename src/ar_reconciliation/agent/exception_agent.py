@@ -168,9 +168,16 @@ def apply_approved_recommendations(
     reviewer: str = "",
     records: list[dict[str, Any]] | None = None,
     audit: list[dict[str, Any]] | None = None,
+    batch: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, list[dict[str, Any]]]:
     """
     Apply the recommendations a human approved in the review sheet.
+
+    ``batch`` is the Batch ID of the current result.  An approval only
+    authorises the proposal and batch it was given for (see
+    :mod:`ar_reconciliation.core.approvals`); a row whose proposal was
+    edited after approval, or that belongs to another batch, is rejected and
+    needs a new decision.
 
     Only rows whose Approval cell is exactly "APPROVE" are applied.  The
     approval is a hard gate: nothing is written to AR without it.
@@ -274,9 +281,20 @@ def apply_approved_recommendations(
         if applied > 0
     }
 
+    from ar_reconciliation.core.approvals import REVIEW_BATCH_COL, approval_check
+
     for _, row in approved.iterrows():
         txn_id = normalize_text(row.get(REVIEW_BANK_TXN_COL, ""))
         txn_key = normalize_key(txn_id)
+
+        # The approval must still be the approval of this proposal in this batch.
+        valid, reason = approval_check(
+            row, batch if batch is not None else normalize_text(row.get(REVIEW_BATCH_COL, ""))
+        )
+        if not valid:
+            record(txn_id, "Rejected", f"Approval no longer valid: {reason}")
+            approval_record(row, "APPROVE", "Re-approval required", reason)
+            continue
 
         if normalize_text(row.get(REVIEW_ALLOCATIONS_COL, "")):
             log_start = len(log)
@@ -1038,30 +1056,67 @@ def analyse_exceptions(
     # unchanged.  If the recommendation moved to a different invoice or a
     # different amount, the old approval no longer applies and the row is
     # sent back for review.
+    #
+    # The approval is bound to the batch (source snapshot) as well: a
+    # decision taken on other input files is never carried over.  "Applied
+    # To AR" is never carried over at all; it is recomputed from the current
+    # result, so it cannot claim cash the result does not contain.
+    from ar_reconciliation.core.approvals import (
+        REVIEW_APPROVED_FP_COL,
+        REVIEW_BATCH_COL,
+        REVIEW_FINGERPRINT_COL,
+        applied_in_result,
+        read_batch_id,
+        row_fingerprint,
+        sync_applied_flags,
+    )
+
+    batch = read_batch_id(result_path)
+    if not review_df.empty:
+        review_df = review_df.astype(object)
+        review_df[REVIEW_BATCH_COL] = batch
+        review_df[REVIEW_FINGERPRINT_COL] = [row_fingerprint(r, batch) for _, r in review_df.iterrows()]
+        review_df[REVIEW_APPROVED_FP_COL] = ""
     existing_approvals = read_existing_approvals(result_path)
     if existing_approvals:
         for index, row in review_df.iterrows():
             previous = existing_approvals.get(normalize_key(row[REVIEW_BANK_TXN_COL]))
-            if previous is None:
+            if previous is None or not normalize_text(previous.get("approval")):
                 continue
-            same_proposal = (
-                normalize_text(previous.get("invoices")).upper()
-                == normalize_text(row[REVIEW_PROPOSED_INVOICES_COL]).upper()
-                and money_to_cents(previous.get("amount"))
-                == money_to_cents(row[REVIEW_PROPOSED_AMOUNT_COL])
-                and normalize_text(previous.get("allocations")).upper()
-                == normalize_text(row.get(REVIEW_ALLOCATIONS_COL, "")).upper()
-                and normalize_text(previous.get("adjustments")).upper()
-                == normalize_text(row.get(REVIEW_ADJUSTMENTS_COL, "")).upper()
-            )
-            if same_proposal and normalize_text(previous.get("approval")):
+            new_fp = row[REVIEW_FINGERPRINT_COL]
+            if previous.get("approved_fp"):
+                # Approved on a recorded fingerprint: it must be this exact
+                # proposal in this exact batch.
+                carry = previous["approved_fp"] == new_fp
+            else:
+                # Typed into the sheet and not yet bound: same proposal, and
+                # the same batch (or a sheet written before batches existed).
+                same_batch = not previous.get("batch") or previous.get("batch") == batch
+                carry = same_batch and previous.get("fingerprint_now") == row_fingerprint(row, previous.get("batch") or batch)
+            if carry:
                 review_df.at[index, REVIEW_APPROVAL_COL] = previous["approval"]
                 review_df.at[index, REVIEW_REVIEWER_NOTES_COL] = previous.get("notes", "")
+                review_df.at[index, REVIEW_APPROVED_FP_COL] = previous.get("approved_fp", "")
                 if REVIEW_REVIEWER_COL in review_df.columns:
                     review_df.at[index, REVIEW_REVIEWER_COL] = previous.get("reviewer", "")
                     review_df.at[index, REVIEW_DECISION_TS_COL] = previous.get("decided_at", "")
-                if previous.get("applied") == "Yes":
-                    review_df.at[index, REVIEW_APPLIED_COL] = "Yes"
+    # A receipt the current result already shows as applied by an approval
+    # keeps the review row that was approved and applied; re-analysing it
+    # against the reduced AR would replace the posted proposal with a new one.
+    applied_now = applied_in_result(result_df)
+    if applied_now and not review_df.empty and result_path.exists():
+        try:
+            old = pd.read_excel(result_path, sheet_name=REVIEW_SHEET)
+        except Exception:
+            old = pd.DataFrame()
+        if not old.empty and REVIEW_BANK_TXN_COL in old.columns:
+            old_keys = old[REVIEW_BANK_TXN_COL].apply(normalize_key)
+            keep_old = old[old_keys.isin(applied_now)]
+            if not keep_old.empty:
+                replaced = review_df[REVIEW_BANK_TXN_COL].apply(normalize_key).isin(set(keep_old[REVIEW_BANK_TXN_COL].apply(normalize_key)))
+                review_df = pd.concat([review_df[~replaced], keep_old.astype(object)], ignore_index=True)
+    if not review_df.empty:
+        review_df = sync_applied_flags(review_df, result_df)
 
     return ar_df, result_df, review_df, log_df, unmatched_df, backend
 
@@ -1075,6 +1130,8 @@ def read_existing_approvals(result_path: Path) -> dict[str, dict[str, Any]]:
     sheet over when it regenerates the workbook, so a decision survives a
     re-run of the engine.
     """
+    from ar_reconciliation.core.approvals import REVIEW_APPROVED_FP_COL, REVIEW_BATCH_COL, row_fingerprint
+
     approvals: dict[str, dict[str, Any]] = {}
 
     if not result_path.exists():
@@ -1102,6 +1159,10 @@ def read_existing_approvals(result_path: Path) -> dict[str, dict[str, Any]]:
             "reviewer": normalize_text(row.get(REVIEW_REVIEWER_COL, "")),
             "decided_at": normalize_text(row.get(REVIEW_DECISION_TS_COL, "")),
             "applied": normalize_text(row.get(REVIEW_APPLIED_COL, "")),
+            "batch": normalize_text(row.get(REVIEW_BATCH_COL, "")),
+            "approved_fp": normalize_text(row.get(REVIEW_APPROVED_FP_COL, "")),
+            # The proposal as the sheet holds it now, in the batch it was made for.
+            "fingerprint_now": row_fingerprint(row, normalize_text(row.get(REVIEW_BATCH_COL, ""))),
         }
 
     return approvals

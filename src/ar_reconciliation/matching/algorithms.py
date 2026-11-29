@@ -23,12 +23,14 @@ import pandas as pd
 from ar_reconciliation.core.primitives import cents_to_money, normalize_invoice, normalize_text
 from ar_reconciliation.core.schema import (
     AR_DUE_DATE_COL,
+    AR_RECON_STATUS_COL,
+    AR_STATUS_COL,
     AR_INVOICE_COL,
     AR_INVOICE_DATE_COL,
     OUT_MATCHED_BANK_TXN_COL,
 )
 from ar_reconciliation.matching.candidates import is_open_ar_row
-from ar_reconciliation.matching.models import AmbiguousMatch, CandidateInvoice, MatchResult
+from ar_reconciliation.matching.models import AmbiguousMatch, CandidateInvoice, IncompleteSearch, MatchResult
 from ar_reconciliation.matching.subset_sum import find_subset_sums
 from ar_reconciliation.rules.policies import (
     AMOUNT_TOLERANCE_CENTS,
@@ -44,10 +46,64 @@ from ar_reconciliation.rules.policies import (
 )
 
 __all__ = [
+    "assess_invoice_references",
     "find_invoice_reference_match",
     "find_amount_combination_match",
     "find_partial_combination_match",
 ]
+
+
+def assess_invoice_references(
+    ar_df: pd.DataFrame,
+    invoice_numbers: list[str],
+    customer_key: str,
+    currency_key: str,
+    alt_customer_keys: tuple[str, ...] = (),
+) -> list[str]:
+    """
+    Why the invoices a memo names cannot all be applied - empty when they can.
+
+    "No reference" and "a reference that cannot be applied" are different
+    situations.  When the customer names an invoice and that invoice is
+    someone else's, in another currency, not open, already settled or not
+    unique, the receipt must not be matched to *other* invoices of the same
+    amount: that would contradict the customer's own instruction.  The caller
+    routes such a receipt to review with these reasons.  Every named invoice
+    must be usable; a reference that is only partly valid is not applied in
+    part.
+    """
+    if not invoice_numbers:
+        return []
+    allowed_keys = {customer_key, *[k for k in alt_customer_keys if k]}
+    problems: list[str] = []
+    for invoice in invoice_numbers:
+        rows = ar_df.loc[ar_df["__invoice_key"] == invoice]
+        if rows.empty:
+            problems.append(f"{invoice} is not in the open AR")
+            continue
+        own = rows[rows["__customer_key"].isin(allowed_keys)]
+        if own.empty:
+            owners = ", ".join(sorted({normalize_text(v) for v in rows["__customer_key"]})) or "another customer"
+            problems.append(f"{invoice} belongs to another customer ({owners})")
+            continue
+        same_currency = own[own["__currency_key"] == currency_key]
+        if same_currency.empty:
+            currencies = ", ".join(sorted({normalize_text(v) for v in own["__currency_key"]}))
+            problems.append(f"{invoice} is in {currencies}, not the receipt currency {currency_key}")
+            continue
+        if len(same_currency) > 1:
+            problems.append(f"{invoice} appears {len(same_currency)} times in the AR")
+            continue
+        row = same_currency.iloc[0]
+        settled_by = normalize_text(row.get(OUT_MATCHED_BANK_TXN_COL, ""))
+        if settled_by and int(row["__ar_open_amount_cents"]) <= 0:
+            problems.append(f"{invoice} was already settled in this run by {settled_by}")
+            continue
+        if not is_open_ar_row(row):
+            problems.append(f"{invoice} is not open for matching (AR status "
+                            f"'{normalize_text(row.get(AR_STATUS_COL, ''))}', reconciliation status "
+                            f"'{normalize_text(row.get(AR_RECON_STATUS_COL, ''))}')")
+    return problems
 
 
 def find_invoice_reference_match(
@@ -251,7 +307,7 @@ def find_invoice_reference_match(
 
 def find_amount_combination_match(
     candidates_df: pd.DataFrame, target_gross_cents: int
-) -> MatchResult | AmbiguousMatch | None:
+) -> MatchResult | AmbiguousMatch | IncompleteSearch | None:
     """
     Match a receipt against a combination of open invoices.
 
@@ -268,7 +324,15 @@ def find_amount_combination_match(
     candidates_df = candidates_df.sort_values(
         [AR_DUE_DATE_COL, AR_INVOICE_DATE_COL, AR_INVOICE_COL], kind="stable"
     )
-    if len(candidates_df) > MAX_CANDIDATES_PER_BANK_RECEIPT:
+    # Only invoices that can be part of a combination count towards the cap:
+    # one larger than the receipt can never be.
+    amounts = candidates_df["__ar_open_amount_cents"].astype(int)
+    candidates_df = candidates_df[(amounts > 0) & (amounts <= target_gross_cents + AMOUNT_TOLERANCE_CENTS)]
+    if candidates_df.empty:
+        return None
+    eligible = len(candidates_df)
+    truncated = eligible > MAX_CANDIDATES_PER_BANK_RECEIPT
+    if truncated:
         candidates_df = candidates_df.head(MAX_CANDIDATES_PER_BANK_RECEIPT)
 
     candidates = [
@@ -293,6 +357,15 @@ def find_amount_combination_match(
             ]
         )
     matched_indexes = solutions[0]
+    if truncated:
+        # One combination inside the cap proves nothing about the invoices
+        # outside it; uniqueness cannot be shown, so the receipt is reviewed.
+        invoice_by_index = {c.ar_index: c.invoice_number for c in candidates}
+        return IncompleteSearch(
+            found=[invoice_by_index[i] for i in matched_indexes],
+            searched=MAX_CANDIDATES_PER_BANK_RECEIPT,
+            eligible=eligible,
+        )
 
     matched_total = sum(
         int(v) for v in candidates_df.loc[matched_indexes, "__ar_open_amount_cents"]

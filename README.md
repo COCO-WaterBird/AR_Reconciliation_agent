@@ -453,10 +453,10 @@ This reads the two source workbooks and writes a new result workbook. **The sour
 files are never modified.**
 
 ```
-Matched bank receipts              : 136
-Matched AR invoice rows            : 158
-Pending review receipts            : 67
-Unmatched / exception bank receipts: 64
+Matched bank receipts              : 135
+Matched AR invoice rows            : 157
+Pending review receipts            : 68
+Unmatched / exception bank receipts: 65
 Data quality issues                : 0
 Reconciled control difference      : 0.00
 ```
@@ -596,14 +596,20 @@ guarded by a test.
 | `tests/test_evidence_resolution.py` | Evidence-based resolution end to end on a synthetic engine run, with the rules backend and a mocked LLM: every scenario, approve/reject/more evidence, apply-once, per-currency controls, audit trail, FAILED diagnostics. |
 | `tests/test_enrichment.py` | Structured inputs: loaders and validation, customer resolution, identical amounts, multi-invoice, partial, authorized and unauthorized deductions, instalments, conflicting and duplicate remittances, missing evidence, deduction decisions, the demo pack against its ground truth, the comparison. |
 | `tests/test_mail_sync.py` | Mailbox sync: incremental fetch, content dedupe, one parse per document, email payment records and conservative linking, a mocked Gmail API. |
+| `tests/test_approval_consistency.py` | End to end: run → analyse → approve → apply → re-run → statuses and amounts agree; repeated apply changes nothing; an approved proposal edited afterwards, or approved on another batch, needs a new approval. |
+| `tests/test_matching_safety.py` | An unusable explicit reference (wrong customer, currency, ineligible, not in the AR, partly valid, already settled, not reconciling) is never replaced by an equal-amount invoice; memo vs. remittance conflicts; a capped combination search never auto-allocates. |
+| `tests/test_scope_and_text_safety.py` | Batch period and unverified AR as-of, scope warnings, CSV formula escaping that keeps numeric and negative amounts, formula text neutralised in diagnostic workbooks. |
 | `tests/test_review_app.py` | Headless AppTest runs of the multipage UI (skipped without Streamlit): the two-input workflow renders every page; the enriched demo shows the comparison, refuses to approve an unauthorized deduction and applies an authorized one with the controls still tying. |
 | `tests/test_report_views.py` | The report sheets: order, one match status per receipt, amounts tie to the detail sheets. |
 | `tests/test_enterprise_reporting.py` | Multi-currency handling, FX consolidation rules, status separation, denominators, controls per currency, aging boundaries, KPI accuracy, charts, formats, empty/large datasets, formula-injection guard. |
 
-Last full run: **312 passed**. The two-input run is unchanged by the
+Last full run: **358 passed**. The two-input run is unchanged by the
 enrichment work: `check_regression.py` reports *No regression: all baseline
 metrics match*, and `compare_runs.py` against a snapshot taken before the
-change reports *No business-result differences*.
+change reports *No business-result differences*. The later rule that an
+explicit invoice reference is never replaced by an amount match changed one
+sample receipt on purpose (BTRX-000169, USD 7,675.00, now in review); the
+baseline was re-recorded for it (see Scenario Coverage).
 
 ### The regression baseline
 
@@ -709,6 +715,20 @@ an invoice that a memo-referenced receipt already named.
   paying a child's invoice is matched through the AR `Parent Customer ID`.
 - **Control totals.** The AR applied amount must equal the bank applied amount
   exactly, or the run fails before anything is written.
+- **An explicit reference is never overridden.** When the memo names an invoice
+  that cannot be applied in full (another customer's, another currency, not
+  open, already settled, not in the AR, or only part of a multi-invoice
+  reference), or names a valid invoice the receipt does not reconcile to, the
+  receipt goes to review with the reason. It is never matched by amount to
+  other invoices. A memo that contradicts a remittance or contract allocation
+  is an evidence conflict.
+- **Proven uniqueness only.** The amount-combination search is capped at 80
+  eligible invoices for performance. A combination found inside the cap when
+  more invoices are eligible cannot be shown to be unique, so it goes to review.
+- **Approvals are bound.** An approval authorises one proposal in one batch
+  (the source-file snapshot, `Batch ID` in the Summary). Editing the proposal
+  or changing the input files voids it. "Applied" always comes from the current
+  result, so an engine re-run never shows cash that the result no longer holds.
 
 ### Source data is never modified
 
@@ -920,14 +940,14 @@ The same bank and AR files, run with and without the structured inputs, measured
 
 | Metric | Baseline (Bank + AR) | Enriched |
 |---|---|---|
-| Automation rate | 68.0% | **71.0%** |
-| Receipts matched automatically | 136 | **142** |
-| Review workload (Pending Review) | 97 | **96** |
-| Receipts needing AI investigation | 64 | **58** |
+| Automation rate | 67.5% | **70.5%** |
+| Receipts matched automatically | 135 | **141** |
+| Review workload (Pending Review) | 98 | **97** |
+| Receipts needing AI investigation | 65 | **59** |
 | LLM calls in the run (deterministic backend) | 0 | 0 |
 | Matching accuracy: labeled outcome agreement | 45.5% (5/11) | **100.0% (11/11)** |
 | Matching accuracy: correct automatic matches | N/A (0/0) | **100.0% (6/6)** |
-| Cash applied to AR (USD) | 557,715.05 | **588,413.80** |
+| Cash applied to AR (USD) | 550,040.05 | **580,738.80** |
 | Cash applied to AR (CAD / EUR) | 151,650.00 / 0.00 | 151,650.00 / 0.00 |
 | Deductions proposed (Authorized / Unauthorized) | 0 / 0 | 1 / 1 |
 | Financial controls | Passed | Passed |

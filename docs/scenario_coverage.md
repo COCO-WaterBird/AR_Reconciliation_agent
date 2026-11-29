@@ -124,10 +124,10 @@ sample data in this repository (`Open_AR_Detail_Reconciled_Result.xlsx`):
 | Metric | Value |
 |---|---|
 | Bank receipt rows processed | 200 |
-| Matched bank receipts | 136 |
-| Matched AR invoice rows | 158 |
-| Pending review receipts | 67 |
-| Unmatched / exception receipts | 64 |
+| Matched bank receipts | 135 |
+| Matched AR invoice rows | 157 |
+| Pending review receipts | 68 |
+| Unmatched / exception receipts | 65 |
 | Data quality issues | 0 |
 | Reconciled control difference | 0.00 |
 
@@ -135,8 +135,8 @@ Scenario outcomes after processing:
 
 | Outcome | Rows |
 |---|---|
-| Reconciled | 103 |
-| Pending Review | 83 |
+| Reconciled | 102 |
+| Pending Review | 84 |
 | Exception | 14 |
 
 The 14 exceptions are receipts whose scenario is intentionally ambiguous: they
@@ -152,25 +152,26 @@ Notes on specific scenarios:
 | S10 Multiple Receipts to One Invoice | The invoice accumulates `Applied Amount` across receipts and is `Reconciled` once the balance reaches zero. |
 | S15 Missing ERP Customer ID | Matched through a controlled customer-name fallback when the name resolves to exactly one ERP customer. |
 | S22 Parent-Child | The parent ERP Customer ID is resolved to the child customer through `Parent Customer ID`, and the memo must still name the child invoice. |
+| S39 Wrong Invoice in Memo (BTRX-000169) | The memo names INV-901187, which is not in the AR, and mentions INV-900187. An explicit reference that cannot be applied in full is never applied in part or replaced by an amount match, so the receipt goes to review with the reason; the agent then proposes INV-900187 for a human to approve. (Until this rule, the engine auto-matched INV-900187: one receipt and USD 7,675.00 moved from matched to review.) |
 
 ## AI Exception Analysis Baseline
 
-`src/ar_reconciliation/agent/` analyses the 64 unmatched receipts with its deterministic
+`src/ar_reconciliation/agent/` analyses the 65 unmatched receipts with its deterministic
 `rules` backend:
 
 | Recommended action | Receipts |
 |---|---|
 | Manual Review | 40 |
 | Hold / Escalate | 18 |
-| Recommend Match | 4 |
+| Recommend Match | 5 |
 | Return to Customer | 2 |
 
 | Confidence | Receipts |
 |---|---|
-| Medium | 10 |
+| Medium | 11 |
 | Low | 54 |
 
-The four `Recommend Match` receipts are the only ones where the agent could name a
+The five `Recommend Match` receipts are the only ones where the agent could name a
 specific invoice with a defensible amount. They still require a human approval
 before they are applied to AR. Every other receipt either has no plausible
 invoice, or needs an accounting treatment decision rather than a match.

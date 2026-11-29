@@ -5,6 +5,8 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from ar_reconciliation.core.text_safety import csv_safe
+
 from app.ui import components as c
 from app.ui import fmt, layout, services, state
 
@@ -171,7 +173,7 @@ failed = sorted(model_errors & set(open_q["Transaction ID"]))
 rerun_failed = actions[3].button(f"Re-run Failed ({len(failed)})", disabled=not failed or st.session_state.busy,
                                  use_container_width=True,
                                  help="Receipts where the LLM was unavailable and the deterministic fallback was used.")
-actions[4].download_button("Export Queue (CSV)", display.to_csv(index=False).encode(),
+actions[4].download_button("Export Queue (CSV)", csv_safe(display).to_csv(index=False).encode(),
                            file_name=f"exception_queue_{model.run_id}.csv", mime="text/csv", use_container_width=True)
 st.caption("Investigation proposes resolutions only. Nothing is approved or applied until a reviewer acts on each "
            "receipt, and the financial policy can block an approval.")

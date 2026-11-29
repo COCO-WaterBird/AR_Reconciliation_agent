@@ -5,6 +5,8 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from ar_reconciliation.core.text_safety import csv_safe
+
 from app.ui import components as c
 from app.ui import fmt, layout, services
 
@@ -63,7 +65,7 @@ event = st.dataframe(display, hide_index=True, use_container_width=True, height=
                          "Invoices Applied": st.column_config.TextColumn("Matched Invoice(s)", width="medium"),
                          "Match Method": st.column_config.TextColumn(width="medium"),
                      })
-st.download_button("Download Filtered Results (CSV)", display.to_csv(index=False).encode(),
+st.download_button("Download Filtered Results (CSV)", csv_safe(display).to_csv(index=False).encode(),
                    file_name=f"reconciliation_{view_name.lower().replace(' ', '_')}_{model.run_id}.csv",
                    mime="text/csv")
 

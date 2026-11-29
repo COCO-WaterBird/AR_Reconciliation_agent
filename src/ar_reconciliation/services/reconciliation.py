@@ -86,13 +86,14 @@ from ar_reconciliation.io.workbook import (
     require_columns,
 )
 from ar_reconciliation.matching.algorithms import (
+    assess_invoice_references,
     find_amount_combination_match,
     find_invoice_reference_match,
     find_structured_allocation_match,
     find_partial_combination_match,
 )
 from ar_reconciliation.matching.application import apply_match, build_payment_signature
-from ar_reconciliation.matching.models import AmbiguousMatch
+from ar_reconciliation.matching.models import AmbiguousMatch, IncompleteSearch
 from ar_reconciliation.matching.candidates import (
     build_candidate_mask,
     build_name_fallback_keys,
@@ -595,6 +596,27 @@ class ReconciliationService:
                 and (enr.allocations or enr.conflicts)
                 and scenario not in STRUCTURED_BLOCKED_SCENARIOS
             ):
+                memo_outside = []
+                if invoice_numbers and enr.allocations:
+                    stated = {normalize_invoice(inv) for inv, _ in enr.allocations}
+                    memo_outside = [inv for inv in invoice_numbers if normalize_invoice(inv) not in stated]
+                if memo_outside and not enr.conflicts:
+                    # The bank memo names an invoice the remittance or contract
+                    # does not allocate to: two strong sources disagree.
+                    route_to_review(
+                        bank_df=bank_df,
+                        bank_index=bank_index,
+                        bank_row=bank_row,
+                        reason=(f"Evidence conflict: the bank memo names {', '.join(memo_outside)}, which the "
+                                f"{enr.source_type} ({', '.join(enr.sources)}) does not allocate to. "
+                                "Not applied automatically."),
+                        unmatched_rows=unmatched_bank_rows,
+                        scenario=scenario,
+                        extracted_invoices=extracted_invoices,
+                        candidate_info=candidate_info,
+                    )
+                    pending_review_count += 1
+                    continue
                 if enr.conflicts:
                     route_to_review(
                         bank_df=bank_df,
@@ -673,6 +695,30 @@ class ReconciliationService:
                 pending_review_count += 1
                 continue
 
+            # An explicit invoice reference that cannot be applied completely
+            # and reliably is never replaced by an amount match against other
+            # invoices: that would contradict the customer's instruction.
+            reference_problems = assess_invoice_references(
+                ar_df, invoice_numbers, customer_key, currency_key, alt_customer_keys
+            )
+            if reference_problems:
+                route_to_review(
+                    bank_df=bank_df,
+                    bank_index=bank_index,
+                    bank_row=bank_row,
+                    reason=(
+                        f"Memo invoice reference {extracted_invoices} cannot be applied: "
+                        + "; ".join(reference_problems)
+                        + ". Not matched by amount to other invoices."
+                    ),
+                    unmatched_rows=unmatched_bank_rows,
+                    scenario=scenario,
+                    extracted_invoices=extracted_invoices,
+                    candidate_info=candidate_info,
+                )
+                pending_review_count += 1
+                continue
+
             match_result = find_invoice_reference_match(
                 ar_df=ar_df,
                 invoice_numbers=invoice_numbers,
@@ -684,6 +730,27 @@ class ReconciliationService:
                 currency_key=currency_key,
                 alt_customer_keys=alt_customer_keys,
             )
+
+            if match_result is None and invoice_numbers:
+                referenced = ar_df.loc[
+                    ar_df["__invoice_key"].isin(set(invoice_numbers)), "__ar_open_amount_cents"
+                ].sum()
+                route_to_review(
+                    bank_df=bank_df,
+                    bank_index=bank_index,
+                    bank_row=bank_row,
+                    reason=(
+                        f"Memo names {extracted_invoices} (open {cents_to_money(int(referenced)):,.2f}), but the "
+                        f"receipt {cents_to_money(target_gross_cents):,.2f} does not reconcile to it under the "
+                        f"'{scenario or 'no scenario'}' rules. Not matched by amount to other invoices."
+                    ),
+                    unmatched_rows=unmatched_bank_rows,
+                    scenario=scenario,
+                    extracted_invoices=extracted_invoices,
+                    candidate_info=candidate_info,
+                )
+                pending_review_count += 1
+                continue
 
             if match_result is None:
                 if candidates_df.empty:
@@ -722,6 +789,24 @@ class ReconciliationService:
                             "invoices equals the gross receipt amount (for "
                             f"example {options}). Confirm the intended invoices "
                             "with the customer."
+                        ),
+                        unmatched_rows=unmatched_bank_rows,
+                        scenario=scenario,
+                        extracted_invoices=extracted_invoices,
+                        candidate_info=candidate_info,
+                    )
+                    pending_review_count += 1
+                    continue
+                if isinstance(match_result, IncompleteSearch):
+                    route_to_review(
+                        bank_df=bank_df,
+                        bank_index=bank_index,
+                        bank_row=bank_row,
+                        reason=(
+                            f"Amount combination {' + '.join(match_result.found)} found, but the search covered "
+                            f"only {match_result.searched} of {match_result.eligible} eligible open invoices "
+                            "(performance cap), so it cannot be shown to be the only combination. "
+                            "Confirm the intended invoices."
                         ),
                         unmatched_rows=unmatched_bank_rows,
                         scenario=scenario,
@@ -930,6 +1015,16 @@ class ReconciliationService:
         of the engine does not destroy every approval a reviewer entered.
         """
         preserved = read_preserved_sheets(self.output_path)
+        # The engine recomputes every allocation from the source files, so an
+        # application recorded by an earlier run is not in this result.  The
+        # carried-over review sheet keeps every decision, but "Applied To AR"
+        # is recomputed from the receipts written now - a stored "Yes" must
+        # not survive into a result that no longer contains the cash.
+        from ar_reconciliation.core.approvals import sync_applied_flags
+        from ar_reconciliation.config import REVIEW_SHEET
+
+        if REVIEW_SHEET in preserved and "Processed Bank Receipts" in frames:
+            preserved[REVIEW_SHEET] = sync_applied_flags(preserved[REVIEW_SHEET], frames["Processed Bank Receipts"])
 
         with pd.ExcelWriter(self.output_path, engine="openpyxl") as writer:
             for sheet_name, frame in frames.items():
@@ -947,6 +1042,8 @@ class ReconciliationService:
         import hashlib
         from datetime import datetime, timezone
 
+        from ar_reconciliation.core.approvals import BATCH_ID_METRIC
+
         rows: list[list[object]] = [
             ["Run Timestamp (UTC)", datetime.now(timezone.utc).replace(microsecond=0).isoformat()],
         ]
@@ -957,7 +1054,33 @@ class ReconciliationService:
                 rows.append([f"{label} Input SHA-256", hashlib.sha256(path.read_bytes()).hexdigest()])
             except OSError:
                 rows.append([f"{label} Input SHA-256", "Not available"])
+        rows.append([BATCH_ID_METRIC, self.batch_id()])
         return rows
+
+    def batch_id(self) -> str:
+        """
+        The source snapshot this run reconciles: the bank and AR file hashes plus
+        the structured inputs.  Approvals are bound to it, so an approval given
+        on one snapshot never authorises an application on another.
+        """
+        import hashlib
+
+        from ar_reconciliation.core.approvals import batch_id
+
+        parts = []
+        for path in (self.bank_path, self.ar_path):
+            try:
+                parts.append(hashlib.sha256(Path(path).read_bytes()).hexdigest())
+            except OSError:
+                parts.append(f"unreadable:{Path(path).name}")
+        inputs = self.enrichment_inputs
+        if inputs is not None and not inputs.empty:
+            for name in ("customers", "contracts", "remittances"):
+                frame = getattr(inputs, name, None)
+                if frame is not None and not frame.empty:
+                    digest = hashlib.sha256(frame.astype(str).to_csv(index=False).encode()).hexdigest()
+                    parts.append(f"{name}:{digest}")
+        return batch_id(parts)
 
     def _write_failed_diagnostics(
         self,
