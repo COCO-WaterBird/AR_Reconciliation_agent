@@ -1,5 +1,9 @@
 """
-Before / after: what the structured inputs change.
+Offline benchmark - before / after: what the structured inputs change.
+
+Engineering validation only (tests and ``run_reconciliation.py --compare``);
+the review app runs a single reconciliation on all available data and does
+not show or store this comparison.
 
 ``run_with_comparison`` runs the same bank and AR files twice - the baseline
 (the two required workbooks only) and the enriched run (plus the structured
@@ -27,9 +31,7 @@ import pandas as pd
 
 from ar_reconciliation.core.primitives import money_to_cents, normalize_key, normalize_text
 
-__all__ = ["COMPARISON_SHEET", "measure", "measure_accuracy", "comparison_frame", "run_with_comparison"]
-
-COMPARISON_SHEET = "Enrichment Comparison"
+__all__ = ["measure", "measure_accuracy", "comparison_frame", "run_with_comparison"]
 
 
 def _cents(value: Any) -> int:
@@ -193,24 +195,25 @@ def comparison_frame(before: dict, after: dict) -> pd.DataFrame:
 def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_path: Path, inputs,
                         expected: Path | pd.DataFrame | None = None, verbose: bool = False,
                         evidence_dir: Path | None = None):
-    """Run baseline and enriched; write the comparison into the enriched workbook."""
+    """
+    Offline benchmark: the enriched run plus a throw-away baseline run.
+
+    The enriched run is the normal reconciliation and writes ``output_path``
+    unchanged.  The baseline (bank + AR only) is written to a temporary file,
+    measured and deleted; nothing is added to the result workbook.  Returns
+    the enriched result and the comparison frame.
+    """
+    import tempfile
+
     from ar_reconciliation.services import run_reconciliation
 
     output_path = Path(output_path)
-    baseline_path = output_path.with_name(f"{output_path.stem}_baseline.xlsx")
-    if baseline_path.exists():
-        baseline_path.unlink()
-    run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False)
-    result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
-                                verbose=verbose, enrichment_inputs=inputs, evidence_dir=evidence_dir)
     if isinstance(expected, (str, Path)):
         expected = pd.read_csv(expected, keep_default_na=False)
-    frame = comparison_frame(measure(baseline_path, expected), measure(output_path, expected))
-    with pd.ExcelWriter(output_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
-        frame.to_excel(writer, sheet_name=COMPARISON_SHEET, index=False)
-    from ar_reconciliation.io.report_views import refresh_report_views
-    from ar_reconciliation.io.workbook import apply_workbook_formatting
-
-    apply_workbook_formatting(output_path)
-    refresh_report_views(output_path)
+    with tempfile.TemporaryDirectory(prefix="ar_benchmark_") as tmp:
+        baseline_path = Path(tmp) / "baseline.xlsx"
+        run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False)
+        result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
+                                    verbose=verbose, enrichment_inputs=inputs, evidence_dir=evidence_dir)
+        frame = comparison_frame(measure(baseline_path, expected), measure(output_path, expected))
     return result, frame

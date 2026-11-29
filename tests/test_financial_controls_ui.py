@@ -37,7 +37,7 @@ def test_emails_synced_before_the_run_are_linked_without_a_second_sync(app):
     _button(app, "Sync Demo Mailbox").click().run()
     assert not app.exception, app.exception
     app.switch_page("views/data_import.py").run()
-    app.radio(key="data_source").set_value("Use Synthetic Enriched Demo").run()
+    app.radio(key="data_source").set_value("Use Demo Data").run()
     _button(app, "Run Reconciliation").click().run()
     assert not app.exception, app.exception
     records = app.session_state["mail_records"]
@@ -52,7 +52,7 @@ def test_emails_synced_before_the_run_are_linked_without_a_second_sync(app):
 def test_batch_apply_shows_its_scope_and_detail_apply_is_single(app):
     app.session_state["reviewer"] = "A. Analyst"
     app.switch_page("views/data_import.py").run()
-    app.radio(key="data_source").set_value("Use Synthetic Enriched Demo").run()
+    app.radio(key="data_source").set_value("Use Demo Data").run()
     _button(app, "Run Reconciliation").click().run()
     result = Path(app.session_state["workspace"]) / "Reconciliation_Result.xlsx"
     from ar_reconciliation.agent.deductions import record_deduction_decision

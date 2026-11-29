@@ -167,8 +167,7 @@ streamlit run app/review_app.py
 | Page | Purpose |
 |---|---|
 | Overview | Executive summary: workflow statuses, KPIs, match vs. review status, cash application by currency, exceptions, controls, management attention |
-| Enrichment Impact | Baseline (bank + AR) vs. enriched run: automation rate, matching accuracy, review workload, AI usage, input status, proposed deductions |
-| Data Import | Choose *Upload My Files*, *Use Synthetic Sample Data* or *Use Synthetic Enriched Demo*; optional structured inputs; validate, preview, run once |
+| Data Import | Choose *Upload My Files* or *Use Demo Data* (the complete synthetic pack: bank, ERP AR, customer master, contract and payment schedule, remittance advice, payment emails); optional structured inputs for uploads; validate, preview, run once |
 | Reconciliation | Every receipt with its result; views, search, filters, CSV export, detail panel |
 | Exception Workbench | Prioritized queue with search, filters, sorting, batch investigation and export |
 | Exception Investigation | One receipt: bank transaction vs. candidate invoices, evidence, AI analysis (labeled), rule results, final policy decision, review |
@@ -246,7 +245,7 @@ See [Evidence-Enriched Cash Application](#evidence-enriched-cash-application).
 
 ### AR Intelligence Review Application
 
-- A multipage Streamlit application with 11 pages: Overview, Enrichment Impact, Data Import, Reconciliation, Exception Workbench, Exception Investigation, Evidence Center, Financial Controls, Reports, Audit History and Settings
+- A multipage Streamlit application with 10 pages: Overview, Data Import, Reconciliation, Exception Workbench, Exception Investigation, Evidence Center, Financial Controls, Reports, Audit History and Settings
 - Every figure comes from the backend; the UI adds no financial logic
 
 See [AR Intelligence Review Application](#ar-intelligence-review-application).
@@ -473,7 +472,7 @@ python scripts/show_result.py review      # what the agent recommended
 python scripts/show_result.py ar          # the reconciled AR rows
 ```
 
-Optionally, add the structured inputs and compare against the two-input baseline:
+Optionally, add the structured inputs. `--compare` is an offline engineering benchmark: it also runs a temporary bank + AR-only baseline and prints the before/after metrics; the result workbook is the normal single enriched run:
 
 ```bash
 python scripts/run_reconciliation.py --enriched-demo --compare     # synthetic demo pack
@@ -547,7 +546,7 @@ streamlit run app/review_app.py
 Then, in the browser:
 
 1. In **Settings**, enter your reviewer name.
-2. In **Data Import**, choose *Use Synthetic Sample Data* (or upload your two workbooks) and run the reconciliation.
+2. In **Data Import**, choose *Use Demo Data* (or upload your own files) and run the reconciliation. The run uses every available input once; there is no separate baseline run.
 3. Read the results on the **Overview**.
 4. Investigate from the **Exception Workbench**. Load the sample documents in the **Evidence Center** to see evidence-based resolutions.
 5. Record decisions on the **Exception Investigation** page, apply the approved ones, then check **Financial Controls** and download the package from **Reports**.
@@ -595,7 +594,7 @@ guarded by a test.
 | `tests/test_engine_edge_cases.py` | Synthetic edge cases for the engine: ambiguity, duplicates, malformed input, instalments, the cash control and AR roll-forward. |
 | `tests/test_evidence_documents.py` | Document store, PDF/email/Excel/CSV parsing, fact extraction, fabricated-fact rejection, conflicts, prompt-injection detection, masking. |
 | `tests/test_evidence_resolution.py` | Evidence-based resolution end to end on a synthetic engine run, with the rules backend and a mocked LLM: every scenario, approve/reject/more evidence, apply-once, per-currency controls, audit trail, FAILED diagnostics. |
-| `tests/test_enrichment.py` | Structured inputs: loaders and validation, customer resolution, identical amounts, multi-invoice, partial, authorized and unauthorized deductions, instalments, conflicting and duplicate remittances, missing evidence, deduction decisions, the demo pack against its ground truth, the comparison. |
+| `tests/test_enrichment.py` | Structured inputs: loaders and validation, customer resolution, identical amounts, multi-invoice, partial, authorized and unauthorized deductions, instalments, conflicting and duplicate remittances, missing evidence, deduction decisions, the demo pack against its ground truth, the offline baseline vs. enriched benchmark. |
 | `tests/test_mail_sync.py` | Mailbox sync: incremental fetch, content dedupe, one parse per document, email payment records and conservative linking, a mocked Gmail API. |
 | `tests/test_approval_consistency.py` | End to end: run → analyse → approve → apply → re-run → statuses and amounts agree; repeated apply changes nothing; an approved proposal edited afterwards, or approved on another batch, needs a new approval. |
 | `tests/test_matching_safety.py` | An unusable explicit reference (wrong customer, currency, ineligible, not in the AR, partly valid, already settled, not reconciling) is never replaced by an equal-amount invoice; memo vs. remittance conflicts; a capped combination search never auto-allocates. |
@@ -935,9 +934,9 @@ ar-evidence sync-mail --source gmail --query "subject:(remittance OR payment) ne
   - The token is written to `gmail_token.json`.
   - Both files are gitignored, and no message is ever modified or sent.
 
-### Measured before / after (synthetic enriched demo)
+### Offline benchmark: before / after (synthetic demo pack)
 
-The same bank and AR files, run with and without the structured inputs, measured with the same definitions (`python scripts/run_reconciliation.py --enriched-demo --compare`):
+This is engineering validation, not a product feature: the review app runs one reconciliation on all available data and does not show this comparison. The same bank and AR files, run with and without the structured inputs, measured with the same definitions (`python scripts/run_reconciliation.py --enriched-demo --compare`; the labeled-accuracy and exact-allocation rows are asserted in `tests/test_enrichment.py`):
 
 | Metric | Baseline (Bank + AR) | Enriched |
 |---|---|---|
@@ -974,9 +973,7 @@ Review workload falls by only one receipt. The authorized and unauthorized deduc
 | Customer resolved by alias, no amount tie | BTRX-000188 | Review |
 | Duplicate remittance export / duplicate email | RA-1008, mailbox copy | Ignored; never applied twice |
 
-![Data Import with the enriched demo](docs/images/ui/after_20_enriched_import.png)
-
-![Enrichment Impact: baseline vs. enriched](docs/images/ui/after_21_enrichment_impact.png)
+![Data Import with the demo data](docs/images/ui/after_20_enriched_import.png)
 
 ![Structured evidence and a proposed deduction on the Investigation page](docs/images/ui/after_23_investigation_deduction.png)
 

@@ -103,7 +103,9 @@ def check_source(role: str, name: str, data: bytes) -> FileCheck:
     return check
 
 
-SAMPLE_SOURCES = {"Use Synthetic Sample Data", "Use Synthetic Enriched Demo"}
+#: The two data sources offered in Data Import.
+UPLOAD_SOURCE, DEMO_SOURCE = "Upload My Files", "Use Demo Data"
+DATA_SOURCES = (UPLOAD_SOURCE, DEMO_SOURCE)
 STRUCTURED_KINDS = ("Customer Master", "Contract Schedule", "Remittance Advice")
 
 
@@ -210,39 +212,32 @@ def run(bank: tuple[str, bytes] | None, ar: tuple[str, bytes] | None, source: st
         return False, "A reconciliation is already running."
     st.session_state.busy = True
     try:
-        if source in SAMPLE_SOURCES:
+        demo = source == DEMO_SOURCE
+        if demo:
             bank_path, ar_path = BANK_FILE, AR_FILE
+            structured = enriched_demo_files()
         else:
             bank_path = state.workspace() / "bank_upload.xlsx"
             ar_path = state.workspace() / "ar_upload.xlsx"
             bank_path.write_bytes(bank[1])
             ar_path.write_bytes(ar[1])
-        if source == "Use Synthetic Enriched Demo":
-            structured = enriched_demo_files()
-        expected = None
+        inputs = None
         if structured:
             from ar_reconciliation.enrichment import load_inputs
-            from ar_reconciliation.enrichment.comparison import run_with_comparison
 
             keyword = {"Customer Master": "customer_master", "Contract Schedule": "contracts",
                        "Remittance Advice": "remittances"}
             inputs = load_inputs(**{keyword[k]: v[1] for k, v in structured.items()},
                                  labels={k: v[0] for k, v in structured.items()})
-            if source == "Use Synthetic Enriched Demo":
-                from ar_reconciliation.config import SAMPLE_DIR
-
-                expected = SAMPLE_DIR / "enriched" / "expected_matches.csv"
-            result, _ = run_with_comparison(bank_path, ar_path, state.result_path(), inputs, expected,
-                                            evidence_dir=state.evidence_dir())
-        else:
-            result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, evidence_dir=state.evidence_dir(),
-                                        output_path=state.result_path(), verbose=False)
-        label = {"Use Synthetic Sample Data": "Synthetic Sample Data",
-                 "Use Synthetic Enriched Demo": "Synthetic Enriched Demo"}.get(source, "Uploaded Files")
+        # One run on every validated input: the structured data is applied
+        # before matching; there is no separate bank + AR-only run.
+        result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, evidence_dir=state.evidence_dir(),
+                                    output_path=state.result_path(), verbose=False, enrichment_inputs=inputs)
         info = {
-            "source": label + (" + structured inputs" if structured and source == "Upload My Files" else ""),
-            "bank_file": BANK_FILE.name if source in SAMPLE_SOURCES else bank[0],
-            "ar_file": AR_FILE.name if source in SAMPLE_SOURCES else ar[0],
+            "source": "Demo Data" if demo else
+                      "Uploaded Files" + (" + structured inputs" if structured else ""),
+            "bank_file": BANK_FILE.name if demo else bank[0],
+            "ar_file": AR_FILE.name if demo else ar[0],
             "structured": ", ".join(f"{k}: {v[0]}" for k, v in (structured or {}).items()) or "None",
             "ran_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             "controls_balanced": result.controls.balanced if result.controls else None,
@@ -251,6 +246,8 @@ def run(bank: tuple[str, bytes] | None, ar: tuple[str, bytes] | None, source: st
         clear_run_scoped_state()
         st.session_state.selected_txn = None
         st.session_state.run_history = st.session_state.run_history + [info]
+        if demo:  # the demo pack includes a synthetic mailbox; syncing is incremental and idempotent
+            sync_mail("local")
         mail = link_mail_after_run(structured)
         return True, "Reconciliation completed." + (f" {mail}" if mail else "")
     except ValueError as exc:
@@ -280,8 +277,7 @@ def _sheets(path: str, mtime: float) -> dict[str, pd.DataFrame]:
     excel = pd.ExcelFile(path)
     names = ["Processed Bank Receipts", "Reconciled Open AR", "Unmatched Bank Receipts", "AI Exception Review",
              "AI Exception Log", "Approval Records", "Audit Trail", "Data Quality Checks", "Summary",
-             "Supporting Documents", "Extracted Evidence", "Proposed Deductions", "Data Sources & Enrichment",
-             "Enrichment Comparison"]
+             "Supporting Documents", "Extracted Evidence", "Proposed Deductions", "Data Sources & Enrichment"]
     return {n: pd.read_excel(excel, n) for n in names if n in excel.sheet_names}
 
 
@@ -662,7 +658,7 @@ def link_mail_after_run(structured: dict[str, tuple[str, bytes]] | None = None) 
         if structured and "Customer Master" in structured:
             customers = load_inputs(customer_master=structured["Customer Master"][1]).customers
         elif (SAMPLE_DIR / "enriched" / "customer_master.csv").exists() and \
-                st.session_state.get("data_source") == "Use Synthetic Enriched Demo":
+                st.session_state.get("data_source") == DEMO_SOURCE:
             customers = load_inputs(customer_master=SAMPLE_DIR / "enriched" / "customer_master.csv").customers
         records = email_payment_records(doc_store, customers)
         records = link_email_records(doc_store, records, sheets()["Processed Bank Receipts"])
