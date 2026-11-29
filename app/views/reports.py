@@ -29,9 +29,22 @@ with st.container(border=True):
               ("Aging As-of Date", f"{model.as_of or 'Not available'} (latest bank date)"),
               ("Run ID", model.run_id), ("Generated At (UTC)", model.generated_at)])
     with right:
-        st.download_button("Download Excel Package", state.result_path().read_bytes(), type="primary",
-                           file_name=f"AR_Reconciliation_{model.run_id}.xlsx", use_container_width=True,
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        # The report sheets are generated on demand: after a decision or an
+        # application the data is saved at once but the report is out of date
+        # until generated here, so a stale package is never offered as current.
+        if services.report_current():
+            st.download_button("Download Excel Package", state.result_path().read_bytes(), type="primary",
+                               file_name=f"AR_Reconciliation_{model.run_id}.xlsx", use_container_width=True,
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            st.caption("Report is current for the latest data.")
+        else:
+            st.caption("The data changed after the report sheets were generated.")
+            if st.button("Generate Excel Package", type="primary", use_container_width=True, key="generate_report"):
+                with st.spinner("Generating the report sheets from the latest data..."):
+                    ok, message = services.prepare_report()
+                if ok:
+                    st.rerun()
+                st.error(message)
 
 has_due_dates = not model.aging_detail.empty or model.metrics.open_ar_by_currency == {}
 reports = [

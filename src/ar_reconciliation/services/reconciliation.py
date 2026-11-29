@@ -1034,11 +1034,13 @@ class ReconciliationService:
                 frame.to_excel(writer, index=False, sheet_name=sheet_name)
             for sheet_name, frame in preserved.items():
                 frame.to_excel(writer, index=False, sheet_name=sheet_name)
+            # The report sheets are generated once at the end of the run
+            # (after the carry-forward write), not here.
+            from ar_reconciliation.io.report_state import invalidate_report
 
-        from ar_reconciliation.io.report_views import refresh_report_views
+            invalidate_report(writer.book)
 
         apply_workbook_formatting(self.output_path)
-        refresh_report_views(self.output_path)
 
     def _run_identity_rows(self) -> list[list[object]]:
         """Run timestamp and input-file fingerprints, for the run metadata."""
@@ -1109,6 +1111,14 @@ class ReconciliationService:
                 archive.parent.mkdir(parents=True, exist_ok=True)
                 import shutil
 
+                from ar_reconciliation.io.report_state import ensure_report
+
+                # The archived version is an audit snapshot: its report sheets
+                # are made current first (no-op if they already are).
+                try:
+                    ensure_report(self.output_path)
+                except Exception:
+                    pass  # archived with its "Report Status: OUT OF DATE" marker
                 shutil.copy2(self.output_path, archive)
             except OSError:
                 pass
@@ -1178,7 +1188,7 @@ class ReconciliationService:
 
     # -- The whole run -----------------------------------------------------
 
-    def run(self, verbose: bool = True) -> ReconciliationResult:
+    def run(self, verbose: bool = True, build_report: bool = True) -> ReconciliationResult:
         """
         Run the reconciliation end to end.
 
@@ -1281,6 +1291,10 @@ class ReconciliationService:
                                              columns=["Metric", "Value"])], ignore_index=True)
         self.write_workbook(frames)
         self._carry_forward_applications()
+        if build_report:
+            from ar_reconciliation.io.report_state import ensure_report
+
+            ensure_report(self.output_path)
 
         if verbose:
             print("Done.")
@@ -1306,13 +1320,19 @@ def run_reconciliation(
     verbose: bool = True,
     enrichment_inputs: Any | None = None,
     evidence_dir: Path | None = None,
+    build_report: bool = True,
 ) -> ReconciliationResult:
-    """Run the deterministic reconciliation with the default paths."""
+    """
+    Run the deterministic reconciliation with the default paths.
+
+    ``build_report=False`` leaves the report sheets marked out of date, for a
+    caller that writes more sheets and generates the report once at its end.
+    """
     service = ReconciliationService(
         bank_path=bank_path, ar_path=ar_path, output_path=output_path,
         enrichment_inputs=enrichment_inputs, evidence_dir=evidence_dir,
     )
-    return service.run(verbose=verbose)
+    return service.run(verbose=verbose, build_report=build_report)
 
 
 # ---------------------------------------------------------------------------

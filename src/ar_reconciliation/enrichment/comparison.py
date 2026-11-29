@@ -200,17 +200,19 @@ def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_pat
     baseline_path = output_path.with_name(f"{output_path.stem}_baseline.xlsx")
     if baseline_path.exists():
         baseline_path.unlink()
-    run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False)
+    # The baseline workbook is only measured, never reported on; the enriched
+    # workbook's report is generated once, after the comparison sheet is in.
+    run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False,
+                       build_report=False)
     result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
-                                verbose=verbose, enrichment_inputs=inputs, evidence_dir=evidence_dir)
+                                verbose=verbose, enrichment_inputs=inputs, evidence_dir=evidence_dir,
+                                build_report=False)
     if isinstance(expected, (str, Path)):
         expected = pd.read_csv(expected, keep_default_na=False)
     frame = comparison_frame(measure(baseline_path, expected), measure(output_path, expected))
-    with pd.ExcelWriter(output_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
-        frame.to_excel(writer, sheet_name=COMPARISON_SHEET, index=False)
-    from ar_reconciliation.io.report_views import refresh_report_views
-    from ar_reconciliation.io.workbook import apply_workbook_formatting
+    from ar_reconciliation.agent.workflow import _write_sheets
+    from ar_reconciliation.io.report_state import ensure_report
 
-    apply_workbook_formatting(output_path)
-    refresh_report_views(output_path)
+    _write_sheets(output_path, {COMPARISON_SHEET: frame})
+    ensure_report(output_path)
     return result, frame
