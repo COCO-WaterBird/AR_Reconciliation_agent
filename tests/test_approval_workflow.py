@@ -343,5 +343,9 @@ class TestApprovalRevalidation:
         summary = pd.read_excel(workbook, sheet_name="Summary")
         metrics = dict(zip(summary["Metric"], summary["Value"]))
         assert int(metrics["AI-approved applications applied"]) == 1
-        assert float(metrics["Cash control difference"]) == 0.0
-        assert float(metrics["AR roll-forward difference"]) == 0.0
+        # Controls are reported per currency only (no all-currency amount totals).
+        cash_lines = [k for k in metrics if str(k).endswith(" cash control difference")]
+        roll_lines = [k for k in metrics if str(k).endswith(" AR roll-forward difference")]
+        assert cash_lines and roll_lines
+        assert all(float(metrics[k]) == 0.0 for k in cash_lines + roll_lines)
+        assert not any("all currencies" in str(k) for k in metrics)

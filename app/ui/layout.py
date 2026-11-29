@@ -59,8 +59,8 @@ def header(title: str, description: str, show_status: bool = True) -> None:
     if state.has_run():
         model = services.model()
         scope = model.scope
-        meta = {"Batch Period": scope.period_text if scope else "Not available",
-                "AR As-of": scope.ar_as_of_text if scope else "Not verified",
+        meta = {"Bank Statement Period": scope.period_text if scope else "Not available",
+                "ERP Snapshot Date": scope.ar_as_of_text if scope else "Not verified",
                 "Run ID": model.run_id, "Data Source": st.session_state.run["source"]}
     c.page_header(title, description, meta)
     state.show_flash()

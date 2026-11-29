@@ -160,38 +160,55 @@ own = deductions[deductions["Bank Transaction ID"].astype(str) == txn] if deduct
 if own is not None and not own.empty:
     with st.container(border=True):
         st.markdown("### Proposed Deductions")
-        st.caption("Stated in the customer's remittance advice and checked against the contract terms. The engine "
-                   "never applies a deduction; an authorized one becomes an adjustment only after approval.")
+        st.caption("Stated in the customer's remittance advice and checked against the contract terms (contract "
+                   "eligibility). An AR Analyst submits it; a different Finance Approver authorizes it with a reason "
+                   "(financial authorization); only then is it applied. Without authorization the balance stays open.")
+        role = st.session_state.get("role", "AR Analyst")
         for _, d in own.iterrows():
-            cols = st.columns([3.2, 1.2, 1.3, 2.3])
+            did = d["Deduction ID"]
+            cols = st.columns([3.2, 1.1, 1.6, 2.6])
             cols[0].markdown(f"**{fmt.esc(d['Invoice Number'])}** · {fmt.esc(fmt.money(d['Deduction Amount'], d['Currency']))} · "
                              f"{fmt.esc(d['Deduction Code'])} — {fmt.esc(fmt.text(d['Deduction Reason'], ''))}<br>"
                              f"<span class='muted'>{fmt.esc(d['Authorization Rule'])}</span>", unsafe_allow_html=True)
             cols[1].markdown(c.badge(d["Authorization"]), unsafe_allow_html=True)
             decided = fmt.text(d.get("Decision"), "")
-            if decided or fmt.text(d.get("Applied"), "No") != "No":
-                applied = fmt.text(d.get("Applied"), "No")
-                cols[2].markdown(f"{c.badge(decided or 'Pending')}<br><span class='muted'>Applied: {fmt.esc(applied)}</span>",
-                                 unsafe_allow_html=True)
-                if decided and applied == "No" and cols[3].button(
-                        "Apply Decision", key=f"ded_apply_{d['Deduction ID']}", disabled=st.session_state.busy,
-                        help="Revalidates the decision and posts it once; the controls are recalculated."):
-                    ok, message, _ = services.apply_approved()
+            applied = fmt.text(d.get("Applied"), "No")
+            cols[2].markdown(f"{c.badge(decided or 'Pending')}<br><span class='muted'>Applied: {fmt.esc(applied)}"
+                             f"{' · by ' + fmt.esc(fmt.text(d.get('Reviewer'), '')) if decided else ''}</span>",
+                             unsafe_allow_html=True)
+            with cols[3]:
+                if applied == "Yes":
+                    st.caption("Applied. A change needs a controlled reversal (not performed here).")
+                    continue
+                if applied == "Rejected" or decided == "REJECT":
+                    st.caption("Rejected: dispute / collection follow-up; the balance stays open.")
+                    continue
+                reason = st.text_input("Reason", key=f"ded_reason_{did}", label_visibility="collapsed",
+                                       placeholder="Reason (required to authorize)")
+                b1, b2, b3 = st.columns(3)
+                if role == "AR Analyst" and not decided:
+                    if b1.button("Submit", key=f"ded_submit_{did}", disabled=not st.session_state.reviewer,
+                                 help="Submit for independent authorization by a Finance Approver."):
+                        ok, message = services.decide_deduction(did, "SUBMIT", reason)
+                        state.flash(message, "success" if ok else "error")
+                        st.rerun()
+                if role == "Finance Approver" and decided == "SUBMIT":
+                    if b1.button("Approve", key=f"ded_ok_{did}", type="primary",
+                                 disabled=d["Authorization"] != "Authorized" or not st.session_state.reviewer,
+                                 help="Independent authorization; a contract-unauthorized deduction cannot be approved."):
+                        ok, message = services.decide_deduction(did, "APPROVE", reason)
+                        state.flash(message, "success" if ok else "error")
+                        st.rerun()
+                if b2.button("Reject", key=f"ded_no_{did}", disabled=not st.session_state.reviewer):
+                    ok, message = services.decide_deduction(did, "REJECT", reason)
                     state.flash(message, "success" if ok else "error")
                     st.rerun()
-            else:
-                with cols[3]:
-                    b1, b2 = st.columns(2)
-                    if b1.button("Approve", key=f"ded_ok_{d['Deduction ID']}", type="primary",
-                                 disabled=d["Authorization"] != "Authorized" or not st.session_state.reviewer,
-                                 help="Only deductions authorized by the contract can be approved."):
-                        ok, message = services.decide_deduction(d["Deduction ID"], "APPROVE")
-                        state.flash(message, "success" if ok else "error")
-                        st.rerun()
-                    if b2.button("Reject", key=f"ded_no_{d['Deduction ID']}", disabled=not st.session_state.reviewer):
-                        ok, message = services.decide_deduction(d["Deduction ID"], "REJECT")
-                        state.flash(message, "success" if ok else "error")
-                        st.rerun()
+                if decided == "APPROVE" and b3.button("Apply Current Decision", key=f"ded_apply_{did}",
+                                                      disabled=st.session_state.busy,
+                                                      help="Applies this receipt's approved decisions only."):
+                    ok, message, _ = services.apply_approved([txn])
+                    state.flash(message, "success" if ok else "error")
+                    st.rerun()
 
 # --- Evidence / AI / Validation / Review in tabs -----------------------------------------------
 tab_ai, tab_evidence, tab_policy, tab_review = st.tabs(
@@ -339,8 +356,9 @@ with tab_policy:
         c.callout("The proposal passes every blocking rule. It is applied only after a reviewer approves it.", "ok")
 
 with tab_review:
-    c.callout("Simulated Review Workflow: the reviewer name is self-declared in Settings. There is no enterprise "
-              "authentication or role-based authorization.", "warn")
+    c.callout(f"Simulated review workflow: you act as {st.session_state.get('reviewer') or 'an unnamed user'} "
+              f"({st.session_state.get('role', 'AR Analyst')}), self-declared in Settings - not authenticated. "
+              "A non-cash adjustment needs SUBMIT by an AR Analyst and APPROVE by a different Finance Approver.", "warn")
     current = fmt.text(review.get("Approval"), "") if review is not None else ""
     if current:
         c.kv([("Review Decision", current), ("Reviewer", fmt.text(review.get("Reviewer"))),
@@ -350,8 +368,9 @@ with tab_review:
     if review is None:
         st.info("Run the investigation before recording a review decision.")
     else:
-        options = ["Approve Proposal", "Reject Proposal", "Request More Evidence"]
-        codes = {"Approve Proposal": "APPROVE", "Reject Proposal": "REJECT", "Request More Evidence": "MORE_EVIDENCE"}
+        options = ["Approve Proposal", "Reject Proposal", "Request More Evidence", "Submit for Authorization"]
+        codes = {"Approve Proposal": "APPROVE", "Reject Proposal": "REJECT", "Request More Evidence": "MORE_EVIDENCE",
+                 "Submit for Authorization": "SUBMIT"}
         choice = st.radio("Review decision", options, horizontal=True, key=f"decision_{txn}",
                           index=1 if not policy.execution_allowed else 0)
         comment = st.text_area("Review comments", key=f"comment_{txn}", height=80)
@@ -365,10 +384,11 @@ with tab_review:
             ok, message = services.decide(txn, codes[choice], comment)
             state.flash(message, "success" if ok else "error")
             st.rerun()
-        pending_apply = model.metrics.review_counts.get("Approved - Not Yet Applied", 0)
-        if cols[1].button(f"Apply Approved Resolutions ({pending_apply})", disabled=not pending_apply or st.session_state.busy):
-            ok, message, _ = services.apply_approved()
+        can_apply = current == "APPROVE" and fmt.text(review.get("Applied To AR"), "No") != "Yes"
+        if cols[1].button("Apply Current Decision", disabled=not can_apply or st.session_state.busy,
+                          help="Applies this receipt's approved resolution only."):
+            ok, message, _ = services.apply_approved([txn])
             state.flash(message, "success" if ok else "error")
             st.rerun()
-        cols[2].caption("Applying revalidates every approved resolution against current balances and the "
-                        "financial policy, applies each one once, and recalculates the controls.")
+        cols[2].caption(f"Acts on {txn} only: revalidated against current balances and the financial policy, applied "
+                        "once, controls recalculated. Batch application: Exception Workbench → Apply All Approved Decisions.")

@@ -44,7 +44,7 @@ with row2[2]:
           "After this run's cash and adjustments")
 with row2[3]:
     c.kpi("Financial Controls", model.control_status,
-          "Supplied files tie within this batch, per currency" if model.control_status.startswith("Passed")
+          "Controls Balanced per currency (batch not closed)" if model.control_status.startswith("Passed")
           else "See Financial Controls")
 
 st.write("")

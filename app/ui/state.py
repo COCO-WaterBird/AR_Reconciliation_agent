@@ -21,6 +21,7 @@ _DEFAULTS: dict[str, Any] = {
     "run": None,               # metadata of the current reconciliation run
     "data_source": "Use Synthetic Sample Data",
     "reviewer": "",
+    "role": "AR Analyst",          # simulated demo role (not authentication)
     "use_llm": False,
     "selected_txn": None,
     "queue_order": [],         # the workbench's current ordering, for previous / next

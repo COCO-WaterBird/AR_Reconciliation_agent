@@ -190,11 +190,14 @@ class ReconciliationService:
         ar_path: Path | None = None,
         output_path: Path | None = None,
         enrichment_inputs: Any | None = None,
+        evidence_dir: Path | None = None,
     ) -> None:
         #: Optional structured inputs (Customer Master, Contract Schedule,
         #: Remittance Advice).  ``None`` keeps the two-input workflow exactly
         #: as it was.
         self.enrichment_inputs = enrichment_inputs
+        #: Supporting documents, needed to re-validate a carried-forward resolution.
+        self.evidence_dir = Path(evidence_dir) if evidence_dir else None
         self.bank_path = Path(bank_path) if bank_path is not None else BANK_FILE
         self.ar_path = Path(ar_path) if ar_path is not None else AR_FILE
         self.output_path = (
@@ -1082,6 +1085,59 @@ class ReconciliationService:
                     parts.append(f"{name}:{digest}")
         return batch_id(parts)
 
+    def _result_version_rows(self) -> list[list[object]]:
+        """
+        Batch ID (the input snapshot) vs Result Version (each run of it).
+
+        A re-run of the same batch gets the next version; the previous result
+        workbook is archived first (``versions/<name>.v<N>.xlsx``) so its
+        approvals and applications stay inspectable.
+        """
+        previous_version, previous_batch = 0, ""
+        if self.output_path.exists():
+            try:
+                old = pd.read_excel(self.output_path, sheet_name="Summary")
+                values = dict(zip(old["Metric"].astype(str), old["Value"]))
+                previous_batch = normalize_text(values.get("Batch ID", ""))
+                previous_version = int(values.get("Result Version", 1) or 1)
+            except Exception:
+                previous_version, previous_batch = 0, ""
+        if previous_batch and previous_batch == self.batch_id():
+            version = previous_version + 1
+            archive = self.output_path.parent / "versions" / f"{self.output_path.stem}.v{previous_version}.xlsx"
+            try:
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                import shutil
+
+                shutil.copy2(self.output_path, archive)
+            except OSError:
+                pass
+        else:
+            version, previous_version = 1, 0
+        self.result_version = version
+        return [["Result Version", version], ["Previous Result Version", previous_version or "None"]]
+
+    def _carry_forward_applications(self) -> None:
+        """Re-apply this batch's applications already in force (see workflow.replay_effective_applications)."""
+        from ar_reconciliation.agent.workflow import replay_effective_applications
+
+        try:
+            counts = replay_effective_applications(self.output_path, self.evidence_dir)
+        except Exception as exc:  # never lose the run; report it
+            counts = {"carried": 0, "not_carried": 0, "error": f"{type(exc).__name__}: {exc}"}
+        if not any(counts.values()):
+            return
+        summary = pd.read_excel(self.output_path, sheet_name="Summary")
+        extra = [["Applications carried forward", counts.get("carried", 0)],
+                 ["Applications not carried forward (re-review)", counts.get("not_carried", 0)]]
+        if counts.get("error"):
+            extra.append(["Carry-forward error", counts["error"]])
+        summary = pd.concat([summary[~summary["Metric"].isin([e[0] for e in extra])],
+                             pd.DataFrame(extra, columns=["Metric", "Value"])], ignore_index=True)
+        from ar_reconciliation.agent.workflow import _write_sheets
+
+        _write_sheets(self.output_path, {"Summary": summary})
+
     def _write_failed_diagnostics(
         self,
         ar_df: pd.DataFrame,
@@ -1182,17 +1238,14 @@ class ReconciliationService:
                     len(unmatched_bank_rows),
                 ],
                 ["Data quality issues", len(data_quality_rows)],
-                ["Reconciled AR applied amount", cents_to_money(ar_total)],
-                ["Reconciled bank applied amount", cents_to_money(bank_total)],
-                ["Reconciled control difference", cents_to_money(difference)],
                 *summary_rows(controls),
                 ["Output file", self.output_path.name],
                 *self._run_identity_rows(),
+                *self._result_version_rows(),
                 [
                     "Note",
-                    "All-currency lines are arithmetic sums of original-currency amounts "
-                    "(not FX-converted) kept for control arithmetic; use the per-currency "
-                    "lines or the Executive Dashboard for reporting.",
+                    "Amounts are per currency only. No FX rate, rate date or reporting currency is "
+                    "supplied, so no amount is totalled across currencies.",
                 ],
             ],
             columns=["Metric", "Value"],
@@ -1220,7 +1273,14 @@ class ReconciliationService:
                 self.output_path, pd.DataFrame(outcome["deduction_rows"], columns=DEDUCTION_COLUMNS)
             )
             frames[SOURCES_SHEET] = _sources_frame(inputs, enrichment or {}, bank_df)
+        # The same counts the Dashboard and the Workbench show (report model).
+        from ar_reconciliation.reporting.builder import build_report_model, summary_counts
+
+        frames["Summary"] = pd.concat(
+            [frames["Summary"], pd.DataFrame(summary_counts(build_report_model(frames), frames.get(DEDUCTIONS_SHEET)),
+                                             columns=["Metric", "Value"])], ignore_index=True)
         self.write_workbook(frames)
+        self._carry_forward_applications()
 
         if verbose:
             print("Done.")
@@ -1245,11 +1305,12 @@ def run_reconciliation(
     output_path: Path | None = None,
     verbose: bool = True,
     enrichment_inputs: Any | None = None,
+    evidence_dir: Path | None = None,
 ) -> ReconciliationResult:
     """Run the deterministic reconciliation with the default paths."""
     service = ReconciliationService(
         bank_path=bank_path, ar_path=ar_path, output_path=output_path,
-        enrichment_inputs=enrichment_inputs,
+        enrichment_inputs=enrichment_inputs, evidence_dir=evidence_dir,
     )
     return service.run(verbose=verbose)
 
@@ -1304,11 +1365,10 @@ def _carry_deduction_decisions(output_path: Path, frame: pd.DataFrame) -> pd.Dat
         old = pd.read_excel(output_path, sheet_name=DEDUCTIONS_SHEET)
     except Exception:
         return frame
-    keep = ["Decision", "Reviewer", "Decision Timestamp", "Reviewer Notes"]
+    keep = ["Decision", "Reviewer", "Decision Timestamp", "Reviewer Notes", "Applied"]
     previous = {
         (normalize_text(r["Deduction ID"]), money_to_cents(r["Deduction Amount"])): r
         for _, r in old.iterrows()
-        if normalize_text(r.get("Applied", "")) != "Yes"
     }
     frame = frame.astype(object)
     for index, row in frame.iterrows():
@@ -1316,6 +1376,11 @@ def _carry_deduction_decisions(output_path: Path, frame: pd.DataFrame) -> pd.Dat
         if match is not None:
             for column in keep:
                 frame.at[index, column] = "" if pd.isna(match.get(column)) else match.get(column)
+            # The engine recomputed the invoice from source: an applied deduction
+            # is not in this result yet.  It is re-applied (carried forward) from
+            # its recorded application, never silently dropped or doubled.
+            if normalize_text(frame.at[index, "Applied"]) == "Yes":
+                frame.at[index, "Applied"] = ""
     return frame
 
 

@@ -34,7 +34,7 @@ apply_theme()
 # Widget values are normally discarded when their page is not shown.  Keeping
 # them in session state preserves the reviewer, the data source and every
 # filter across page navigation.
-_PERSIST_PREFIXES = ("reviewer", "use_llm", "data_source", "wb_", "recon_", "ec_", "audit_")
+_PERSIST_PREFIXES = ("reviewer", "role", "use_llm", "data_source", "wb_", "recon_", "ec_", "audit_")
 for _key in list(st.session_state.keys()):
     if isinstance(_key, str) and _key.startswith(_PERSIST_PREFIXES) and not _key.endswith(("_table", "_upload")):
         st.session_state[_key] = st.session_state[_key]

@@ -35,10 +35,10 @@ def number(value) -> float:
 
 cards = st.columns(4)
 for col, (label, metric, better) in zip(cards, [
-    ("Automation Rate", "Automation rate", "up"),
+    ("Automatic Match Rate", "Automatic match rate", "up"),
     ("Matched Automatically", "Receipts matched automatically", "up"),
-    ("Needing AI Investigation", "Receipts needing AI investigation", "down"),
-    ("Review Workload", "Review workload (Pending Review)", "down"),
+    ("Receipts Requiring Investigation", "Receipts requiring investigation", "down"),
+    ("Manual Review Count", "Manual review count (Pending Review)", "down"),
 ]):
     before, after = metrics.loc[metric, "Baseline (Bank + AR)"], metrics.loc[metric, "Enriched"]
     with col:
@@ -49,8 +49,8 @@ left, right = st.columns([6, 5])
 with left:
     with st.container(border=True):
         st.markdown("### Baseline vs. Enriched")
-        labels = ["Matched automatically", "Needing AI investigation", "Pending review"]
-        keys = ["Receipts matched automatically", "Receipts needing AI investigation", "Review workload (Pending Review)"]
+        labels = ["Matched automatically", "Requiring investigation", "Manual review"]
+        keys = ["Receipts matched automatically", "Receipts requiring investigation", "Manual review count (Pending Review)"]
         fig = go.Figure([
             go.Bar(name="Baseline (Bank + AR)", x=labels, y=[number(metrics.loc[k, "Baseline (Bank + AR)"]) for k in keys],
                    marker_color=NEUTRAL, text=[metrics.loc[k, "Baseline (Bank + AR)"] for k in keys], textposition="outside"),
@@ -64,15 +64,15 @@ with left:
         st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 with right:
     with st.container(border=True):
-        st.markdown("### Matching Accuracy and AI Usage")
-        rows = [r for r in comparison.to_dict("records") if r["Metric"].startswith("Matching accuracy")
-                or "LLM" in r["Metric"] or "AI investigation" in r["Metric"]]
+        st.markdown("### Labeled Scenario Accuracy and Review Workload")
+        rows = [r for r in comparison.to_dict("records") if r["Metric"].startswith("Labeled")
+                or r["Metric"].startswith("Manual review") or r["Metric"] == "Receipts requiring investigation"]
         c.html_table(pd.DataFrame([{"Metric": r["Metric"], "Baseline": r["Baseline (Bank + AR)"],
                                     "Enriched": r["Enriched"]} for r in rows]),
                      right_cols=["Baseline", "Enriched"])
-        st.caption("Accuracy is measured against the labeled ground truth (expected_matches.csv) for the demo "
-                   "scenarios. LLM calls are 0 with the deterministic backend; with AI-assisted investigation each "
-                   "receipt needing investigation is one call.")
+        st.caption("Accuracy covers only the labeled demo receipts (expected_matches.csv), not the whole batch. An "
+                   "automatic match counts as correct only when every invoice, currency and allocation amount agrees. "
+                   "The automatic match rate covers every receipt but says nothing about correctness.")
 
 with st.container(border=True):
     st.markdown("### All Metrics")

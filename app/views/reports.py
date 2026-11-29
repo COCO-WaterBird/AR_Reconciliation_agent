@@ -24,9 +24,9 @@ with st.container(border=True):
         st.caption("The complete workbook: Executive Dashboard, AR Aging & Customer Risk, Exception Analysis, "
                    "Action & Review Queue, Cash Application Results, Control Reconciliation, AI Decision & Evidence, "
                    "approval records, audit trail, metric definitions and run metadata.")
-        c.kv([("Batch Period (bank value dates)", period),
-              ("AR As-of (ERP snapshot)", model.scope.ar_as_of_text if model.scope else "Not verified"),
-              ("Aging Date", f"{model.as_of or 'Not available'} (latest bank date)"),
+        c.kv([("Bank Statement Period", period),
+              ("ERP Snapshot Date", model.scope.ar_as_of_text if model.scope else "Not verified"),
+              ("Aging As-of Date", f"{model.as_of or 'Not available'} (latest bank date)"),
               ("Run ID", model.run_id), ("Generated At (UTC)", model.generated_at)])
     with right:
         st.download_button("Download Excel Package", state.result_path().read_bytes(), type="primary",

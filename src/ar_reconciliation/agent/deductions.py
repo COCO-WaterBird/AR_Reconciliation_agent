@@ -45,25 +45,67 @@ def _text(value: Any) -> str:
 
 
 def record_deduction_decision(result_path: Path, deduction_id: str, decision: str, reviewer: str,
-                              notes: str = "") -> None:
+                              notes: str = "", role: str = "AR Analyst") -> None:
+    """
+    Record one decision on a proposed deduction (append-only event + current decision).
+
+    SUBMIT (AR Analyst) proposes it for authorization; APPROVE needs a Finance
+    Approver other than the submitter, a reason, and a contract-authorized
+    deduction; REJECT leaves the balance open for dispute or collection.  An
+    applied deduction cannot be changed by a new decision (no silent reversal).
+    """
+    from ar_reconciliation.agent.authorization import (
+        ROLES,
+        AuthorizationError,
+        check_approval,
+        deduction_fingerprint,
+        decision_event,
+        read_events,
+        read_result_version,
+    )
+    from ar_reconciliation.core.approvals import read_batch_id
+
     decision = decision.strip().upper()
-    if decision not in {"APPROVE", "REJECT"}:
-        raise ValueError("A deduction decision must be APPROVE or REJECT.")
+    if decision not in {"SUBMIT", "APPROVE", "REJECT"}:
+        raise ValueError("A deduction decision must be SUBMIT, APPROVE or REJECT.")
     if not normalize_text(reviewer):
         raise ValueError("A reviewer name is required to record a decision.")
+    if role not in ROLES:
+        raise ValueError(f"Role must be one of {', '.join(ROLES)}.")
     frame = pd.read_excel(result_path, sheet_name=DEDUCTIONS_SHEET).astype(object)
     mask = frame["Deduction ID"].astype(str) == deduction_id
     if mask.sum() != 1:
         raise ValueError(f"{deduction_id} is not exactly once in the {DEDUCTIONS_SHEET} sheet.")
-    if decision == "APPROVE" and _text(frame.loc[mask, "Authorization"].iloc[0]) != "Authorized":
+    row = frame.loc[mask].iloc[0]
+    if _text(row.get("Applied")) == "Yes":
+        raise ValueError("This deduction is already applied. A new decision cannot reverse it; a correction needs a "
+                         "controlled reversal, which this application does not perform.")
+    if decision == "APPROVE" and _text(row.get("Authorization")) != "Authorized":
         raise ValueError("An unauthorized deduction cannot be approved as an adjustment; resolve it as a dispute.")
+    path = Path(result_path)
+    events = read_events(path)
+    fingerprint = deduction_fingerprint(row)
+    if decision == "APPROVE":
+        try:
+            check_approval(events, key_column="Deduction ID", key=deduction_id, fingerprint=fingerprint,
+                           approver=reviewer, role=role, reason=notes)
+        except AuthorizationError as exc:
+            raise ValueError(str(exc)) from exc
+    stamp = _now()
     frame.loc[mask, "Decision"] = decision
     frame.loc[mask, "Reviewer"] = normalize_text(reviewer)
-    frame.loc[mask, "Decision Timestamp"] = _now()
+    frame.loc[mask, "Decision Timestamp"] = stamp
     frame.loc[mask, "Reviewer Notes"] = normalize_text(notes)
-    from ar_reconciliation.agent.workflow import _write_sheets
+    event = decision_event(
+        batch=read_batch_id(path), version=read_result_version(path), txn=_text(row["Bank Transaction ID"]),
+        decision=decision, reviewer=normalize_text(reviewer), role=role, reason=normalize_text(notes),
+        fingerprint=fingerprint, deduction_id=deduction_id, noncash_cents=money_to_cents(row["Deduction Amount"]),
+        evidence=_text(row.get("Source")),
+        adjustments=f"{_text(row['Invoice Number'])}: {_text(row['Deduction Code'])} "
+                    f"{money_to_cents(row['Deduction Amount']) / 100:,.2f}", timestamp=stamp)
+    from ar_reconciliation.agent.workflow import _append_events, _write_sheets
 
-    _write_sheets(Path(result_path), {DEDUCTIONS_SHEET: frame})
+    _write_sheets(path, {DEDUCTIONS_SHEET: frame, **_append_events(path, [event])})
 
 
 def apply_deduction_decisions(
@@ -73,7 +115,13 @@ def apply_deduction_decisions(
     reviewer: str,
     records: list[dict],
     audit: list[dict],
+    authorized: set[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[dict]]:
+    """
+    ``authorized`` - Deduction IDs whose APPROVE is an independent Finance
+    Approver's (maker-checker, agent/authorization.py).  ``None`` keeps the
+    contract check only (callers that do not track approval events).
+    """
     log: list[dict] = []
     if deductions is None or deductions.empty:
         return ar_df, bank_df, deductions, log
@@ -105,10 +153,14 @@ def apply_deduction_decisions(
 
     for index, row in deductions.iterrows():
         decision = _text(row.get("Decision")).upper()
-        if not decision or _text(row.get("Applied")) == "Yes":
+        if not decision or _text(row.get("Applied")) in {"Yes", "Rejected"}:
+            # Already applied, or a rejection already processed: nothing to do
+            # again, and nothing is recorded twice.
             continue
         if decision == "REJECT":
-            record(row, "Not applied", "Deduction rejected by the reviewer; the balance stays open for collection.")
+            # No financial effect; the decision itself is already an approval event.
+            log.append({"Bank Transaction ID": _text(row["Bank Transaction ID"]), "Outcome": "Not applied",
+                        "Detail": "Deduction rejected; the balance stays open for dispute or collection."})
             deductions.at[index, "Applied"] = "Rejected"
             continue
         if decision != "APPROVE":
@@ -116,6 +168,10 @@ def apply_deduction_decisions(
         if _text(row.get("Authorization")) != "Authorized":
             record(row, "Rejected", "Unauthorized deduction: no contract term supports it, so it cannot become an "
                                     "adjustment. Resolve it as a dispute.")
+            continue
+        if authorized is not None and _text(row["Deduction ID"]) not in authorized:
+            record(row, "Rejected", "Not independently authorized: a Finance Approver other than the submitting AR "
+                                    "Analyst must approve the deduction. The balance stays open.")
             continue
         invoice = normalize_key(row["Invoice Number"])
         rows = ar.index[ar["Invoice Number"].apply(normalize_key) == invoice]

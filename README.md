@@ -23,6 +23,7 @@
 - [Financial Policy Enforcement](#financial-policy-enforcement)
 - [AR Intelligence Review Application](#ar-intelligence-review-application)
 - [Evidence-Enriched Cash Application](#evidence-enriched-cash-application)
+- [Financial Controls: Authorization, Approval History, Re-runs](#financial-controls-authorization-approval-history-re-runs)
 - [Evidence-Based Exception Resolution](#evidence-based-exception-resolution)
 - [Output](#output)
   - [Data Quality Checks](#data-quality-checks)
@@ -940,13 +941,13 @@ The same bank and AR files, run with and without the structured inputs, measured
 
 | Metric | Baseline (Bank + AR) | Enriched |
 |---|---|---|
-| Automation rate | 67.5% | **70.5%** |
+| Automatic match rate | 67.5% | **70.5%** |
 | Receipts matched automatically | 135 | **141** |
-| Review workload (Pending Review) | 98 | **97** |
-| Receipts needing AI investigation | 65 | **59** |
-| LLM calls in the run (deterministic backend) | 0 | 0 |
-| Matching accuracy: labeled outcome agreement | 45.5% (5/11) | **100.0% (11/11)** |
-| Matching accuracy: correct automatic matches | N/A (0/0) | **100.0% (6/6)** |
+| Manual review count (Pending Review) | 98 | **97** |
+| Manual review reduction | | **1** |
+| Receipts requiring investigation | 65 | **59** |
+| Labeled scenario accuracy (11 labeled receipts) | 45.5% (5/11) | **100.0% (11/11)** |
+| Labeled automatic matches with exact allocations | 0/0 | **6/6** |
 | Cash applied to AR (USD) | 550,040.05 | **580,738.80** |
 | Cash applied to AR (CAD / EUR) | 151,650.00 / 0.00 | 151,650.00 / 0.00 |
 | Deductions proposed (Authorized / Unauthorized) | 0 / 0 | 1 / 1 |
@@ -980,6 +981,47 @@ Review workload falls by only one receipt. The authorized and unauthorized deduc
 ![Structured evidence and a proposed deduction on the Investigation page](docs/images/ui/after_23_investigation_deduction.png)
 
 ![Read-only mailbox sync in the Evidence Center](docs/images/ui/after_24_mailbox_sync.png)
+
+---
+
+## Financial Controls: Authorization, Approval History, Re-runs
+
+**Three separate controls.** These apply to every non-cash adjustment (an early-payment discount or a customer deduction):
+
+| Control | Question | Where |
+|---|---|---|
+| Contract eligibility | May this adjustment exist at all? | Contract terms, financial policy FP-01..FP-10, deduction authorization |
+| Financial authorization | Has the company authorised it? | An **AR Analyst** submits it (`SUBMIT`); a **different Finance Approver** approves it, with a reason (maker-checker) |
+| Application | Apply only what passed both | The engine applies the cash part on its own; an unauthorised non-cash part is never applied, and its balance stays open |
+
+The roles are a **simulated demo control**: the name and role are self-declared in Settings, not authenticated. The checks run in the service layer (`agent/authorization.py`, `workflow.record_decision`, `deductions.record_deduction_decision`), not only in the UI. This is not SSO, IAM or SOX compliance.
+
+**Approval history (append-only).** Every decision is written to *Approval Records* as an event the moment it is saved: MORE_EVIDENCE, REJECT, SUBMIT, APPROVE. Each event records:
+
+- reviewer, role and reason;
+- proposal fingerprint and proposed cash / non-cash amounts;
+- batch and result version.
+
+The review sheet holds only the current decision. A changed proposal voids the old approval. An applied result cannot be re-decided; a correction would need a controlled reversal, which this application does not perform. The history lives in the result workbook: nothing in the app edits it, but a workbook is not a tamper-proof store.
+
+**Explicit execution scope.**
+
+- *Apply Current Decision* (detail page) acts on the receipt on screen only.
+- *Apply All Approved Decisions* (Exception Workbench) first shows its scope: items, receipts, and cash and non-cash amounts per currency. It then applies exactly those items.
+- A rejection has no financial effect and is recorded once.
+
+**Re-runs.**
+
+- *Batch ID* identifies the input snapshot; *Result Version* counts each run of it.
+- A re-run of the same batch archives the previous workbook under `versions/` and carries forward the applications already in force, each with a stable *Application ID*.
+- Balances, statuses and the audit trail therefore agree, and nothing is applied twice.
+- An application whose proposal changed is listed as *not carried forward* for re-review.
+
+**Reporting.**
+
+- Amounts are never totalled across currencies; the Summary shows each currency on its own lines.
+- The Excel Summary counts (open exceptions, pending review, approved pending application, open deductions) use the report model's definitions, so they match the Dashboard and the Exception Workbench.
+- *Labeled scenario accuracy* covers only the labeled receipts. It counts an automatic match as correct only when every invoice, currency and allocation amount agrees.
 
 ---
 
