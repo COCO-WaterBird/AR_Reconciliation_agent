@@ -585,7 +585,9 @@ def write_enterprise_report(path: Path, config: ReportingConfig | None = None,
     if "Processed Bank Receipts" not in names:
         excel.close()
         return None  # not a result workbook (e.g. a FAILED diagnostic file)
-    skip = set(REPORT_SHEETS) | set(LEGACY_VIEW_SHEETS)
+    # "Report Status" is the out-of-date marker (io/report_state.py); the
+    # report built here is current, so the marker goes with the old views.
+    skip = set(REPORT_SHEETS) | set(LEGACY_VIEW_SHEETS) | {"Report Status"}
     sheets = {name: pd.read_excel(excel, name) for name in names if name not in skip}
     excel.close()
     model = build_report_model(sheets, config, generated_at)

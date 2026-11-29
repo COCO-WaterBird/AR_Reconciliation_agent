@@ -68,3 +68,36 @@ def test_batch_apply_shows_its_scope_and_detail_apply_is_single(app):
     ar = pd.read_excel(result, sheet_name="Reconciled Open AR").set_index("Invoice Number")
     assert float(ar.loc["INV-900175", "Approved Adjustment Amount"]) == 251.25
     assert pd.isna(ar.loc["INV-900194", "Approved Adjustment Amount"]) or float(ar.loc["INV-900194", "Approved Adjustment Amount"]) == 0
+
+
+def test_reports_page_generates_the_excel_package_on_demand_only(app, monkeypatch):
+    """Navigation never rebuilds the report; the download offers only a current one."""
+    from ar_reconciliation.io import report_views
+    from ar_reconciliation.io.report_state import report_is_current
+
+    app.session_state["reviewer"] = "A. Analyst"
+    app.switch_page("views/data_import.py").run()
+    app.radio(key="data_source").set_value("Use Synthetic Enriched Demo").run()
+    _button(app, "Run Reconciliation").click().run()
+    result = Path(app.session_state["workspace"]) / "Reconciliation_Result.xlsx"
+    assert report_is_current(result)
+    from ar_reconciliation.agent.deductions import record_deduction_decision
+
+    record_deduction_decision(result, "DED-BTRX-000158-INV-900175", "SUBMIT", "A. Analyst", "WHT")
+    assert not report_is_current(result)
+
+    calls = []
+    real = report_views.write_enterprise_report
+    monkeypatch.setattr(report_views, "write_enterprise_report", lambda p, *a, **k: calls.append(p) or real(p, *a, **k))
+    for page in ("views/overview.py", "views/workbench.py", "views/audit.py", "views/reports.py"):
+        app.switch_page(page).run()
+        assert not app.exception, (page, app.exception)
+    assert calls == []  # page navigation does not regenerate the workbook
+    # The stale package is not offered for download; it is generated on request.
+    assert not [b for b in app.get("download_button")] and _button(app, "Generate Excel Package")
+    _button(app, "Generate Excel Package").click().run()
+    assert not app.exception, app.exception
+    assert len(calls) == 1 and report_is_current(result)
+    assert not [b for b in app.button if b.label.startswith("Generate Excel Package")]
+    app.switch_page("views/reports.py").run()
+    assert len(calls) == 1  # a current report is reused

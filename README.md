@@ -1069,11 +1069,23 @@ files.
 ### `Open_AR_Detail_Reconciled_Result.xlsx`
 
 The workbook is an enterprise reporting package for the CFO, the AR manager,
-the controller and the auditor. Its report sheets are rebuilt from the
-system-of-record sheets every time the workbook is written, so they always
-agree with the data. **Amounts are never added across currencies**: every
+the controller and the auditor. Its report sheets are a view rebuilt from
+the system-of-record sheets, so they always agree with the data. **Amounts are never added across currencies**: every
 amount is shown with its ISO currency code, and a consolidated total appears
 only when an FX-rate file (rate, date, source) is supplied.
+
+**When the report sheets are generated.** Every operation (decision,
+deduction, application, AI analysis) saves its business sheets — review,
+Approval Records, Audit Trail, deductions, balances — immediately and
+atomically. The nine report sheets are generated on demand: at the end of each
+reconciliation run, at the end of each CLI command, and when **Generate Excel
+Package** is clicked on the Reports page. Between a business write and the next
+generation the report sheets are removed and a red **Report Status** sheet
+(first tab) says the report is out of date, so an outdated report is never
+presented as current. The UI reads the business sheets directly and is always
+current. Generation works on a copy and replaces the workbook only if no
+business write happened meanwhile; on failure the workbook is unchanged.
+Archived versions (`versions/`) are made current before they are archived.
 
 | Level | Sheet | Purpose |
 |---|---|---|
