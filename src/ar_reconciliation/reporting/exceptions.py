@@ -167,7 +167,9 @@ def exception_records(statuses: pd.DataFrame, review: pd.DataFrame, unmatched: p
             "Review Decision": decision,
             "Review Comments": text(review_row.get("Reviewer Notes")) if review_row is not None else "",
             "Reviewed At": text(review_row.get("Decision Timestamp")) if review_row is not None else "",
-            "Approval Reference": approvals.get(key, ""),
+            # A historical "Applied" record only counts while the current
+            # result still carries the application (Review Status "Approved").
+            "Approval Reference": approvals.get(key, "") if s["Review Status"] == "Approved" else "",
         })
     frame = pd.DataFrame(rows)
     if frame.empty:

@@ -2,23 +2,23 @@
   "row_counts": {
     "Reconciled Open AR": 191,
     "Processed Bank Receipts": 200,
-    "Unmatched Bank Receipts": 64
+    "Unmatched Bank Receipts": 65
   },
-  "ar_applied_total": 709365.05,
-  "bank_applied_total": 709365.05,
+  "ar_applied_total": 701690.05,
+  "bank_applied_total": 701690.05,
   "ar_status": {
-    "Reconciled": 125,
-    "Unmatched": 38,
+    "Reconciled": 124,
+    "Unmatched": 39,
     "Pending Review": 28
   },
   "bank_status": {
-    "Reconciled": 103,
-    "Pending Review": 83,
+    "Reconciled": 102,
+    "Pending Review": 84,
     "Exception": 14
   },
   "match_methods": {
-    "Memo Invoice Match": 124,
-    "": 38,
+    "Memo Invoice Match": 123,
+    "": 39,
     "Memo Invoice Match - Bank Fee": 5,
     "Memo Invoice Match - Rounding": 5,
     "Memo Invoice Match - Short Payment": 5,

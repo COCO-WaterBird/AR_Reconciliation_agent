@@ -233,7 +233,10 @@ def _dashboard(ws: Worksheet, model: ReportModel) -> None:
         if model.config.reporting_currency
         else "Reporting Currency: none - amounts shown in original currency (no FX rates supplied)"
     )
-    _put(ws, 2, 2, f"Reporting As-of Date: {model.as_of or 'n/a'}   |   Report Generated: {model.generated_at} UTC"
+    scope = model.scope
+    _put(ws, 2, 2, f"Batch: {scope.period_text if scope else 'n/a'}   |   AR As-of: "
+                   f"{scope.ar_as_of_text if scope else 'Not verified'}   |   Aging Date: {model.as_of or 'n/a'}"
+                   f"   |   Report Generated: {model.generated_at} UTC"
                    f"   |   Run ID: {model.run_id}   |   {currency_text}", font=st.SUBTITLE_FONT)
     links = [AGING, EXCEPTIONS, QUEUE, CASH, CONTROLS, EVIDENCE, DEFINITIONS, METADATA]
     _put(ws, 3, 2, "Go to:", font=st.NOTE_FONT)
@@ -259,8 +262,9 @@ def _dashboard(ws: Worksheet, model: ReportModel) -> None:
         styled = st.status_style(value) or (st.fill(st.MID_GRAY), st.HEADER_FONT)
         cell.fill, cell.font = styled
     ws.row_dimensions[7].height = 30
-    _note(ws, 8, 2, "A PASS on the controls means the books tie. It does not mean every receipt is matched, "
-                    "every exception resolved, or anything posted to the general ledger.")
+    _note(ws, 8, 2, "A PASS on the controls means the bank and AR files supplied for this batch tie internally. It "
+                    "does not mean every receipt is matched, every exception resolved, the AR snapshot verified, or "
+                    "anything posted to the general ledger.")
 
     # --- KPI cards ---------------------------------------------------------
     _section(ws, 10, 2, "Key Metrics")
@@ -510,7 +514,8 @@ def _controls(ws: Worksheet, model: ReportModel) -> None:
                 cell.value = cell.value / 100
             elif unit == "count":
                 cell.number_format = st.COUNT_FORMAT
-    _note(ws, last + 1, 1, "PASS = the figures tie to the cent. FAIL = a difference exists; the report is not final. "
+    _note(ws, last + 1, 1, "PASS = the supplied files tie to the cent within this batch. FAIL = a difference exists; "
+                           "the report is not final. "
                            "WARNING = held items to resolve. N/A = not evaluated. A PASS does not mean every receipt "
                            "is matched or every exception resolved.")
     row = last + 3
@@ -555,16 +560,9 @@ def neutralize_formulas(workbook) -> int:
     starts with "=".  Kept as text, it can never execute.  Returns the number
     of cells neutralized.
     """
-    changed = 0
-    for ws in workbook.worksheets:
-        for row in ws.iter_rows():
-            for cell in row:
-                if cell.data_type == "f":
-                    text = str(cell.value)
-                    cell.value = text
-                    cell.data_type = "s"
-                    changed += 1
-    return changed
+    from ar_reconciliation.core.text_safety import neutralize_formula_cells
+
+    return neutralize_formula_cells(workbook)
 
 
 def _order_and_tabs(workbook) -> None:

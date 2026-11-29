@@ -124,7 +124,7 @@ div[data-testid="stDataFrame"] {{ border:1px solid {BORDER}; border-radius:8px; 
 div[data-testid="stVerticalBlockBorderWrapper"] {{ background:{CARD}; }}
 div[data-testid="stTabs"] button p {{ font-weight:600; }}
 /* Data Import */
-.imp-scope {{ display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:14px; background:{CARD};
+.imp-scope {{ display:grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap:14px; background:{CARD};
   border:1px solid {BORDER}; border-radius:10px; padding:14px 16px; margin: 0.4rem 0 0.8rem 0; }}
 @media (max-width: 900px) {{ .imp-scope {{ grid-template-columns: repeat(2, minmax(0,1fr)); }} }}
 .imp-scope .lbl {{ font-size:0.68rem; color:{MUTED}; text-transform:uppercase; letter-spacing:0.05em; font-weight:650; }}

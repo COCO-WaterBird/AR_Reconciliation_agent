@@ -16,6 +16,16 @@ model = services.model()
 matrix = model.controls
 policies = services.policies()
 
+scope = model.scope
+c.callout(
+    f"Scope: batch {scope.period_text} (bank value dates) · AR as-of {scope.ar_as_of_text}. These controls prove "
+    "that the files supplied for this batch tie internally, per currency. Held for Review, Unapplied Cash and "
+    "Outstanding AR stay open items, and nothing is posted to the ERP (not integrated).",
+    "warn" if scope.warnings or not scope.ar_as_of else "")
+for warning in scope.warnings:
+    st.warning(warning)
+st.write("")
+
 counts = matrix["Status"].value_counts().to_dict()
 cards = st.columns(5)
 items = [("Overall Control Status", model.control_status), ("Controls Passed", fmt.count(counts.get("PASS", 0))),
@@ -40,8 +50,9 @@ with st.container(border=True):
     c.html_table(pd.DataFrame(rows), badge_cols=["Status"], right_cols=["Expected", "Actual", "Variance"],
                  widths={"Control": "17%", "Currency": "7%", "Expected": "13%", "Actual": "13%", "Variance": "11%",
                          "Status": "8%"})
-    st.caption("PASS = the figures tie to the cent in that currency; a variance in one currency cannot be offset by "
-               "another. A PASS does not mean every exception is resolved.")
+    st.caption("PASS = the supplied files tie to the cent in that currency within this batch; a variance in one "
+               "currency cannot be offset by another. A PASS does not mean every exception is resolved, that the "
+               "AR snapshot is current, or that anything is posted to the ERP.")
 
 blocked = [(t, p) for t, p in policies.items() if p.blocking_reasons]
 overridden = [(t, p) for t, p in policies.items() if p.overridden_by_policy]

@@ -44,7 +44,8 @@ with row2[2]:
           "After this run's cash and adjustments")
 with row2[3]:
     c.kpi("Financial Controls", model.control_status,
-          "Books tie in every currency" if model.control_status.startswith("Passed") else "See Financial Controls")
+          "Supplied files tie within this batch, per currency" if model.control_status.startswith("Passed")
+          else "See Financial Controls")
 
 st.write("")
 left, right = st.columns([5, 7])
@@ -142,7 +143,9 @@ with ctrl_col:
         st.markdown(f"{c.badge('FAIL' if failed else 'PASS')} &nbsp;**Currency-Level Controls** "
                     f"<span class='muted'>{len(currencies)} currencies evaluated separately</span>",
                     unsafe_allow_html=True)
-        st.caption("PASS means the books tie to the cent. It does not mean every exception is resolved.")
+        st.caption("PASS means the bank and AR files supplied for this batch tie to the cent, per currency. It "
+                   "does not mean every exception is resolved, that held or unapplied cash is cleared, that the AR "
+                   "snapshot is current, or that anything is posted to the ERP (not integrated).")
 
 # --- Management attention -------------------------------------------------------------
 st.write("")

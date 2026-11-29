@@ -58,6 +58,8 @@ class ReportModel:
     evidence: pd.DataFrame
     cash_results: pd.DataFrame
     metadata: list[tuple[str, Any]] = field(default_factory=list)
+    #: Batch period, AR snapshot date (or "Not verified") and scope warnings.
+    scope: Any = None
 
 
 def resolve_as_of(bank: pd.DataFrame, config: ReportingConfig) -> tuple[date | None, str]:
@@ -67,7 +69,8 @@ def resolve_as_of(bank: pd.DataFrame, config: ReportingConfig) -> tuple[date | N
         if column in bank.columns:
             dates = pd.to_datetime(bank[column], errors="coerce").dropna()
             if len(dates):
-                return dates.max().date(), f"Latest bank {column} in the run (default; configurable)"
+                return dates.max().date(), (f"Latest bank {column} in the run (default; configurable). "
+                                            "Used for aging only; it is not the ERP AR snapshot date")
     return None, "Not available (no bank dates)"
 
 
@@ -199,7 +202,11 @@ def build_report_model(sheets: dict[str, pd.DataFrame], config: ReportingConfig 
     summary = sheets.get("Summary", empty)
 
     as_of, basis = resolve_as_of(bank, config)
-    statuses = receipt_statuses(bank, review) if not bank.empty else receipt_statuses(pd.DataFrame(columns=["Bank Transaction ID"]))
+    from ar_reconciliation.core.approvals import batch_id_from_summary
+
+    batch = batch_id_from_summary(summary)
+    statuses = (receipt_statuses(bank, review, batch) if not bank.empty
+                else receipt_statuses(pd.DataFrame(columns=["Bank Transaction ID"])))
     applications = _summary_value(summary, "Matched AR invoice rows")
     metrics = compute_metrics(statuses, ar, config, int(applications) if applications not in (None, "") and not pd.isna(applications) else None)
 
@@ -238,8 +245,17 @@ def build_report_model(sheets: dict[str, pd.DataFrame], config: ReportingConfig 
                            sheets.get("Supporting Documents", empty), records),
         cash_results=_cash_results(statuses, ar) if not bank.empty else pd.DataFrame(),
     )
+    from ar_reconciliation.core.approvals import BATCH_ID_METRIC
+    from ar_reconciliation.reporting.scope import batch_scope
+
+    model.scope = batch_scope(bank, ar)
     model.metadata = [
         ("Run ID", model.run_id),
+        ("Batch ID", text(_summary_value(summary, BATCH_ID_METRIC)) or "Not recorded"),
+        ("Batch Period (bank value dates)", model.scope.period_text),
+        ("AR As-of (ERP snapshot)", model.scope.ar_as_of_text),
+        ("AR As-of Basis", model.scope.ar_as_of_basis),
+        ("Scope Warnings", " | ".join(model.scope.warnings) or "None"),
         ("Report Generated At (UTC)", model.generated_at),
         ("Reconciliation Run At (UTC)", text(_summary_value(summary, "Run Timestamp (UTC)")) or "Not recorded"),
         ("Reporting As-of Date", str(as_of) if as_of else "Not available"),

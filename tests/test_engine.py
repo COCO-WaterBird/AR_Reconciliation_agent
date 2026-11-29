@@ -140,11 +140,14 @@ def test_run_matches_the_documented_baseline(reconciled):
 
     assert len(bank) == 200
     assert len(ar) == 191
-    assert len(unmatched) == 64
+    # BTRX-000169 (S39 "Wrong Invoice in Memo") goes to review: its memo names
+    # INV-901187, which is not in the AR, so the reference cannot be applied in
+    # full and is not replaced by INV-900187 (docs/scenario_coverage.md).
+    assert len(unmatched) == 65
 
     bank_status = bank["Suggested Bank Status"].value_counts().to_dict()
-    assert bank_status.get("Reconciled") == 103
-    assert bank_status.get("Pending Review") == 83
+    assert bank_status.get("Reconciled") == 102
+    assert bank_status.get("Pending Review") == 84
     assert bank_status.get("Exception") == 14
 
 

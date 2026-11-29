@@ -91,16 +91,21 @@ class TestStatusesAndMetrics:
         assert statuses.loc[0, "Posting Status"].startswith("Not Posted")
 
     def test_review_status_comes_only_from_recorded_decisions(self):
-        bank = pd.DataFrame([bank_row("A1"), bank_row("A2"), bank_row("A3"), bank_row("A4")])
+        # "Approved" needs the application in the current result (A1); a stored
+        # "Applied To AR = Yes" without it (A5, e.g. after an engine re-run) is
+        # only "Approved - Not Yet Applied".
+        bank = pd.DataFrame([bank_row("A1", applied=100, bank_status="Reconciled", method="AI Approved Match"),
+                             bank_row("A2"), bank_row("A3"), bank_row("A4"), bank_row("A5")])
         review = pd.DataFrame([
             {"Bank Transaction ID": "A1", "Approval": "APPROVE", "Applied To AR": "Yes"},
             {"Bank Transaction ID": "A2", "Approval": "APPROVE", "Applied To AR": "No"},
             {"Bank Transaction ID": "A3", "Approval": "REJECT", "Applied To AR": "No"},
             {"Bank Transaction ID": "A4", "Approval": "", "Applied To AR": "No"},
+            {"Bank Transaction ID": "A5", "Approval": "APPROVE", "Applied To AR": "Yes"},
         ])
         statuses = receipt_statuses(bank, review)
         assert list(statuses["Review Status"]) == [
-            "Approved", "Approved - Not Yet Applied", "Rejected", "Pending Review"]
+            "Approved", "Approved - Not Yet Applied", "Rejected", "Pending Review", "Approved - Not Yet Applied"]
 
     def test_denominators_exclude_previously_reconciled_and_handle_zero(self, config):
         bank = pd.DataFrame([

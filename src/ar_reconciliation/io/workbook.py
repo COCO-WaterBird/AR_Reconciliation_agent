@@ -301,6 +301,17 @@ def apply_workbook_formatting(output_file: Path) -> None:
     except Exception:
         return
 
+    # Text from memos, emails or contracts that starts with "=" arrives as a
+    # formula cell through pandas/openpyxl; it is made plain text before
+    # anything else, and saved even if the cosmetic formatting fails.
+    from ar_reconciliation.core.text_safety import neutralize_formula_cells
+
+    if neutralize_formula_cells(workbook):
+        try:
+            workbook.save(output_file)
+        except Exception:
+            pass
+
     try:
         for sheet_name, freeze_cols in freeze_specs.items():
             if sheet_name not in workbook.sheetnames:

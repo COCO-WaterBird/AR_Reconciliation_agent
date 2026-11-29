@@ -5,6 +5,8 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from ar_reconciliation.core.text_safety import csv_safe
+
 from app.ui import components as c
 from app.ui import layout, services, state
 
@@ -13,7 +15,7 @@ if not layout.require_run():
     st.stop()
 
 model = services.model()
-period = str(model.as_of or "Not Available")
+period = model.scope.period_text if model.scope else "Not available"
 
 with st.container(border=True):
     left, right = st.columns([4, 1.3])
@@ -22,7 +24,10 @@ with st.container(border=True):
         st.caption("The complete workbook: Executive Dashboard, AR Aging & Customer Risk, Exception Analysis, "
                    "Action & Review Queue, Cash Application Results, Control Reconciliation, AI Decision & Evidence, "
                    "approval records, audit trail, metric definitions and run metadata.")
-        c.kv([("Reporting Period (As-of)", period), ("Run ID", model.run_id), ("Generated At (UTC)", model.generated_at)])
+        c.kv([("Batch Period (bank value dates)", period),
+              ("AR As-of (ERP snapshot)", model.scope.ar_as_of_text if model.scope else "Not verified"),
+              ("Aging Date", f"{model.as_of or 'Not available'} (latest bank date)"),
+              ("Run ID", model.run_id), ("Generated At (UTC)", model.generated_at)])
     with right:
         st.download_button("Download Excel Package", state.result_path().read_bytes(), type="primary",
                            file_name=f"AR_Reconciliation_{model.run_id}.xlsx", use_container_width=True,
@@ -56,7 +61,7 @@ for name, description, frame, limitation in reports:
             cols[2].caption(limitation or "No data in this run.")
         else:
             data = frame.drop(columns=[x for x in frame.columns if str(x).startswith("_") or x == "key"], errors="ignore")
-            cols[2].download_button("Download CSV", data.to_csv(index=False).encode(),
+            cols[2].download_button("Download CSV", csv_safe(data).to_csv(index=False).encode(),
                                     file_name=f"{name.lower().replace(' ', '_').replace('&', 'and')}_{model.run_id}.csv",
                                     mime="text/csv", key=f"dl_{name}", use_container_width=True)
 st.caption("Amount columns in the extracts are in integer cents where the column is a model figure "

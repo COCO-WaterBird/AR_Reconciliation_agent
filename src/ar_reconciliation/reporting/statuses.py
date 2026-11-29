@@ -18,7 +18,10 @@ report therefore classifies every receipt three times, independently:
   ``Pending Review``, ``Approved``, ``Approved - Not Yet Applied``,
   ``Rejected``, ``More Evidence Requested`` or ``Not Required``.  Only
   decisions recorded in the AI Exception Review sheet count; nothing is
-  inferred.
+  inferred.  ``Approved`` means the current Processed Bank Receipts sheet
+  carries the AI-approved application - a stored "Applied To AR" flag alone
+  never counts.  An approval that no longer matches its proposal or the
+  current batch (core/approvals.py) is ``Pending Review`` again.
 
 * **Posting Status** - the project has no ERP / GL connection, so every
   receipt is ``Not Posted (ERP/GL Not Integrated)``.
@@ -30,6 +33,7 @@ from __future__ import annotations
 
 import pandas as pd
 
+from ar_reconciliation.core.approvals import REVIEW_BATCH_COL, applied_in_result, approval_check, is_applied
 from ar_reconciliation.core.primitives import money_to_cents, normalize_key, normalize_text
 
 __all__ = [
@@ -96,13 +100,15 @@ def _match_status(row: pd.Series) -> str:
     return "Unmatched"
 
 
-def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None) -> pd.DataFrame:
+def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
+                     batch: str | None = None) -> pd.DataFrame:
     """
     One row per bank receipt with its amounts (cents) and three statuses.
 
     The frame is the basis of every receipt metric, so a metric can never
-    count a receipt twice.
+    count a receipt twice.  ``batch`` is the current Batch ID (Summary sheet).
     """
+    applied_now = applied_in_result(bank)
     reviews: dict[str, pd.Series] = {}
     if review is not None and not review.empty and "Bank Transaction ID" in review.columns:
         reviews = {normalize_key(r["Bank Transaction ID"]): r for _, r in review.iterrows()}
@@ -113,10 +119,17 @@ def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None) -> 
         match = _match_status(row)
         review_row = reviews.get(key)
         decision = _decision(review_row.get("Approval")) if review_row is not None else ""
-        applied_flag = text(review_row.get("Applied To AR")) if review_row is not None else ""
         bank_status = text(row.get("Suggested Bank Status")).lower()
         if decision == "APPROVE":
-            review_status = "Approved" if applied_flag == "Yes" else "Approved - Not Yet Applied"
+            still_valid, _ = approval_check(
+                review_row, batch if batch is not None else text(review_row.get(REVIEW_BATCH_COL))
+            )
+            if is_applied(review_row, applied_now):
+                review_status = "Approved"
+            elif still_valid:
+                review_status = "Approved - Not Yet Applied"
+            else:
+                review_status = "Pending Review"
         elif decision == "REJECT":
             review_status = "Rejected"
         elif decision == "MORE_EVIDENCE":
