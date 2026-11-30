@@ -13,24 +13,22 @@
 - [Overview](#overview)
 - [Key Features](#key-features)
 - [Architecture](#architecture)
+- [AR Intelligence Review Application](#ar-intelligence-review-application)
 - [Technology Stack](#technology-stack)
 - [Project Structure](#project-structure)
 - [Quick Start](#quick-start)
+- [Testing](#testing)
 - [Workflow](#workflow)
 - [Deterministic Reconciliation Engine](#deterministic-reconciliation-engine)
 - [AI Exception Resolution Agent](#ai-exception-resolution-agent)
-- [Human-in-the-Loop Approval](#human-in-the-loop-approval)
 - [Financial Policy Enforcement](#financial-policy-enforcement)
-- [AR Intelligence Review Application](#ar-intelligence-review-application)
+- [Human-in-the-Loop Approval](#human-in-the-loop-approval)
+- [Evidence-Based Exception Resolution](#evidence-based-exception-resolution)
 - [Evidence-Enriched Cash Application](#evidence-enriched-cash-application)
 - [Continuous Reconciliation: Ledger, Posting and Mock ERP](#continuous-reconciliation-ledger-posting-and-mock-erp)
 - [Financial Controls: Authorization, Approval History, Re-runs](#financial-controls-authorization-approval-history-re-runs)
-- [Evidence-Based Exception Resolution](#evidence-based-exception-resolution)
 - [Output](#output)
-  - [Data Quality Checks](#data-quality-checks)
-  - [AI Exception Log](#ai-exception-log)
-- [Current Capabilities](#current-capabilities)
-- [Roadmap](#roadmap)
+- [Scope and Limitations](#scope-and-limitations)
 - [Business Value](#business-value)
 - [Documentation](#documentation)
 - [Author](#author)
@@ -69,12 +67,13 @@ rules, while AI is responsible for understanding unstructured payment informatio
 explaining exceptions, and recommending next actions.
 
 The agent never applies cash and never modifies an AR balance on its own. Its
-suggestions are proposals in the report; a human decides what happens next.
+suggestions are proposals; a human decides what happens next.
 
-The project delivers two things:
+The project delivers three things:
 
 - **An Excel reporting package.** It opens on an Executive Dashboard and carries the cash application by currency, the financial controls, exception analysis, AR aging and the full audit trail.
-- **AR Intelligence, a multipage review application.** Finance teams use it to import data, work the exception queue, investigate receipts with their supporting documents and record decisions.
+- **AR Intelligence, a multipage review application.** Finance teams use it to import data, work the exception queue, investigate receipts with their supporting documents, record decisions and post confirmed allocations.
+- **Continuous reconciliation.** A business ledger carries allocations across runs, so each run matches only what is still open, and a Mock ERP receives the posted cash applications.
 
 Every decision follows the same order:
 
@@ -91,70 +90,101 @@ controls, and auditability.
 
 ## Key Features
 
-### Deterministic Reconciliation Engine
+**Deterministic reconciliation engine**
+- Invoice references extracted from free-text remittance memos; customer and currency validation
+- Exact, combination (subset sum), partial, short and overpayment matching in integer cents
+- Bank fees, instalments, duplicates, FX, refund and chargeback handling
+- Cash control and AR roll-forward per currency; a break stops the run
 
-- Invoice reference matching extracted from free-text remittance memos
-- Customer & currency validation
-- Exact amount matching
-- Multi-invoice combination matching (subset sum)
-- Bank fee processing
-- Partial payment handling
-- Short payment detection
-- Overpayment handling
-- Duplicate payment detection
-- FX exception handling
-- Refund / chargeback handling
-- Control total validation
+**AI exception resolution agent**
+- Classifies every receipt the engine cannot settle, explains the root cause and recommends an action
+- Deterministic (offline) or LLM backend behind one validator; suggestions are proposals, never applied on their own
 
-### AI Exception Resolution Agent
+**Financial policy and approval**
+- One deterministic policy decision per receipt (FP-01 to FP-10) that can override the AI
+- Reviewer decisions APPROVE, REJECT, MORE_EVIDENCE, SUBMIT and DEFER, recorded as append-only events
+- Maker-checker for non-cash adjustments; every application is applied exactly once
 
-When deterministic matching cannot confidently reconcile a payment, the AI agent:
+**Evidence**
+- Supporting documents (PDF, email, Excel, CSV) with extracted facts, quotes and page/line citations
+- Optional structured inputs (Customer Master, Contract and Payment Schedule, Remittance Advice, Payment Settlement) applied before matching
+- Read-only Gmail sync and a synthetic local mailbox
 
-- Understands bank remittance text
-- Extracts payment intent
-- Identifies the exception type
-- Explains the root cause
-- Recommends a specific reconciliation action
-- Proposes the general-ledger posting
-- Generates human-readable reconciliation notes
-- Routes high-risk cases for approval
+**Continuous reconciliation and posting**
+- SQLite business ledger: earlier allocations are reserved, so a re-run matches only the open remainder
+- Posting batches to a Mock ERP with idempotent posting keys, retry and ERP sync
 
-Everything it produces is a **suggestion written into the report**. The agent
-never applies cash, never modifies an AR balance, and never approves its own
-proposal — a recommendation only becomes a match after a human acts on it, and
-the confirmed rule-based matches stay separate from the suggestions in
-separate sheets.
+**Reporting and review application**
+- Enterprise Excel package; amounts are never added across currencies
+- AR Intelligence, an 11-page Streamlit application on the same backend
 
-### Financial Policy Enforcement
+![Reconciliation run results: receipt outcomes, top AI exception types and control totals](docs/images/results.png)
 
-Deterministic financial rules take precedence over AI recommendations.
-`agent/policy.py` evaluates the rules below for each receipt's current
-proposal. They read only deterministic data (memo scenario, AR status,
-amounts), never the recommendation text.
+---
 
-| Rule | Control | Blocks execution when |
+## Architecture
+
+```mermaid
+flowchart TD
+    IN["Bank Statement + Open AR (Excel)"] --> LED["Business ledger reservations<br/>ledger/"]
+    LED --> ENG["Deterministic matching engine<br/>services/reconciliation.py"]
+    STR["Optional structured inputs<br/>Customer Master, Contract Schedule,<br/>Remittance Advice, Payment Settlement"] --> ENR["Enrichment: validate, resolve,<br/>flag conflicts - enrichment/"]
+    ENR -->|facts before matching| ENG
+    MAIL["Gmail (read-only) / local mailbox"] --> EV
+    ENG --> MATCH["Matched receipts<br/>result kept, no AI"]
+    ENG --> NR["Pending Review"]
+    DOCS["Supporting documents<br/>contracts, emails, remittances"] --> EV["Evidence: store, parse, extract facts<br/>evidence/"]
+    NR --> AG["AI exception agent<br/>rules backend or LLM - agent/"]
+    EV --> AG
+    AG --> VAL["Deterministic validation<br/>validator.py, resolution.py"]
+    VAL --> POL["Financial policy decision<br/>agent/policy.py"]
+    POL --> HUM["Human review<br/>APPROVE / REJECT / MORE_EVIDENCE /<br/>SUBMIT / DEFER"]
+    HUM -->|approved and allowed| APP["Apply once (Application ID)<br/>policy re-checked"]
+    MATCH --> CTRL["Controls per currency<br/>services/controls.py"]
+    APP --> CTRL
+    CTRL -->|all tie| REP["Excel reporting package<br/>reporting/"]
+    CTRL -->|break| FAIL["*_FAILED.xlsx diagnostics"]
+    REP --> UI["AR Intelligence review application<br/>app/"]
+    CTRL -->|confirmed allocations| LED
+    LED --> POST["Posting batches<br/>services/lifecycle.py"]
+    POST --> ERP["Mock ERP<br/>erp/"]
+```
+
+**The control boundary.** The deterministic engine is the only component that can
+move money. The AI agent analyzes, explains and recommends; it never applies a
+reconciliation on its own. Every AI proposal must pass the validator and the
+financial policy, and it is written back to AR only after a person approves it.
+
+**The ledger boundary.** Only allocations that passed the controls reach the
+business ledger, and only ledger allocations that are Ready to Post reach the
+Mock ERP. The source files are never changed.
+
+**The output boundary.** Confirmed rule-based matches and AI suggestions are
+reported separately and never merged into one column, and AI-generated content
+is labeled as such in both the report and the application.
+
+### The code layout
+
+The code is layered so that the dependency direction is always downwards and a
+business rule can be found in one place:
+
+| Layer | Package | Contains |
 |---|---|---|
-| FP-01 | Customer Identity | an invoice is outside the receipt's customer and currency (third parties only when documented) |
-| FP-02 | Invoice Eligibility | an invoice is disputed, on hold or closed |
-| FP-03 | Hold Restriction | the scenario is hold-only (collector hold, refund, chargeback, credit memo, lockbox batch, and on-account unless a document resolves it) |
-| FP-04 | Currency Consistency | invoice and receipt currencies differ |
-| FP-05 | Amount Conservation | the amount exceeds the receipt's gross amount or the open balance |
-| FP-06 | Duplicate Prevention | the receipt was already applied |
-| FP-07 | Evidence Requirements | linked documents are insufficient or conflicting |
-| FP-08 | Adjustment Authorization | (informational) adjustments that passed validation |
-| FP-09 | Proposal Validation | the proposal failed deterministic validation |
-| FP-10 | Approval Requirement | (informational) a reviewer must approve |
+| Primitives | `core/` | Cell parsing, money, the column vocabulary |
+| Policies | `rules/` | Thresholds, tolerances, the controlled taxonomies, versioned business policies |
+| Decisions | `matching/` | The matching algorithms and their controls |
+| Advice | `agent/`, `llm/` | Context building, prompting, validation, LLM clients |
+| Evidence | `evidence/` | Document store, parsers, fact extraction, conflicts |
+| Policy | `agent/policy.py` | The deterministic decision on whether a proposal may be executed |
+| Workflows | `services/`, `agent/workflow.py` | Reconciliation, controls, analysis, decisions, application, run lifecycle |
+| Ledger and ERP | `ledger/`, `erp/` | Business ledger (allocations across runs), Mock ERP and its adapter |
+| Reporting | `reporting/` | Report metrics, aging, exceptions, controls matrix, Excel rendering |
+| I/O | `io/` | Reading, writing, integrity checks and formatting workbooks |
+| Presentation | `app/` | The AR Intelligence review application (UI only) |
 
-**Example from the sample data:** BTRX-000168 is a Collector Hold on INV-900186.
-
-- AI recommendation: Hold / Escalate.
-- Potential allocation: USD 7,125.00.
-- Authorized allocation: USD 0.00.
-- Execution allowed: No.
-- Required action: obtain an authorized collector hold release.
-
-Before this rule was enforced at approval, an approved proposal on a hold-only
-scenario could have been applied.
+A layer may use the layers below it and never the ones above. The rules in
+`rules/policies.py` are the ones a Finance reviewer would audit: every tolerance
+and every exception taxonomy is stated once, with the reason it has that value.
 
 ---
 
@@ -167,153 +197,38 @@ streamlit run app/review_app.py
 
 | Page | Purpose |
 |---|---|
-| Overview | Executive summary: workflow statuses, KPIs, match vs. review status, cash application by currency, exceptions, controls, management attention |
+| Overview | Executive summary: workflow statuses, KPIs, match vs. review status, cash application by currency, ledger balances, exceptions, controls, management attention |
 | Data Import | Choose *Upload My Files* or *Use Demo Data* (the complete synthetic pack: bank, ERP AR, customer master, contract and payment schedule, remittance advice, payment emails); optional structured inputs for uploads; validate, preview, run once |
-| Reconciliation | Every receipt with its result; views, search, filters, CSV export, detail panel |
-| Exception Workbench | Prioritized queue with search, filters, sorting, batch investigation and export |
-| Exception Investigation | One receipt: bank transaction vs. candidate invoices, evidence, AI analysis (labeled), rule results, final policy decision, review |
-| Evidence Center | Document upload and linking; read-only mailbox sync (demo mailbox, optional Gmail); lifecycle Uploaded → Parsed → Linked → Retrieved → Cited |
+| Reconciliation | Every receipt with its result. Views use the same status definitions as the Overview; each row ties: Gross = Previously Applied + Applied + Fee / Rounding + Held for Review + Unapplied Cash |
+| Exception Workbench | Prioritized queue with search, filters, sorting, batch investigation, batch apply with a scope preview, Reprocess Exceptions |
+| Exception Investigation | One receipt: bank transaction vs. candidate invoices, evidence, AI analysis (labeled), rule results, final policy decision, review, ledger allocations |
+| Evidence Center | Document upload and linking; read-only mailbox sync (demo mailbox, optional Gmail); lifecycle Uploaded, Parsed, Linked, Retrieved, Cited |
 | Financial Controls | Control matrix by currency, transactions blocked by policy, overridden AI proposals |
 | Posting | Posting queue (Ready to Post), batch history with retry and ERP sync, Mock ERP open AR, receipts and journal |
-| Reports | Excel package and CSV extracts with period and run ID |
+| Reports | Excel package (generated on demand) and CSV extracts with period and run ID |
 | Audit History | Runs, investigations, validations, decisions and executions |
-| Settings | Reviewer, AI-assisted mode (key never displayed), read-only policy configuration, diagnostics |
+| Settings | Reviewer and role, AI-assisted mode (key never displayed), versioned business policies, diagnostics |
 
 ![Overview](docs/images/ui/after_02_overview.png)
 
+![Reconciliation](docs/images/ui/after_03_reconciliation.png)
+
 ![Exception Workbench](docs/images/ui/after_04_workbench.png)
 
-![Financial policy decision for a Collector Hold](docs/images/ui/after_06_policy_decision.png)
-
 **Notes**
-- The reconciliation run, uploaded files, selections and filters survive page navigation.
+- The workspace (`data/workspace`, or the folder in `AR_UI_WORKSPACE`) keeps the current run, the business ledger and the Mock ERP across restarts. `AR_UI_WORKSPACE=temp` gives every session its own temporary folder; the tests use it.
+- The header shows the ledger run ID, unique per run, next to the data fingerprint of the input files.
 - Figures are cached by the workbook's modification time, so a decision or an application refreshes them immediately.
 - Document text and memos are HTML-escaped and treated as untrusted input.
 - Errors are shown as plain messages, never as tracebacks.
-- The application covers the review workflow up to the approval write-back; it does not post to an ERP.
 
 **Limitations**
-- **Review workflow:** simulated (self-declared reviewer, no SSO), and Escalate / Modify are not separate actions.
-- **Storage:** each session works in a temporary workspace (download the Excel package to keep results).
+- **Review workflow:** simulated. The reviewer name and role are self-declared; there is no SSO.
+- **Workspace:** single-user. Sessions that share the persistent workspace share its state.
+- **ERP:** posting goes to the Mock ERP only; no real ERP, bank or GL is connected.
 - **AI-assisted investigation:** needs `OPENAI_API_KEY`; otherwise the deterministic analysis is used and labeled.
 
-Before and after screenshots are in [`docs/images/ui/`](docs/images/ui/).
-
----
-
-## Evidence-Based Exception Resolution
-
-For receipts in Needs Review, a finance user can attach the customer's
-contract, email or remittance advice:
-
-- Documents are stored unchanged and read-only, with a SHA-256 hash, and
-  linked many-to-many to receipts
-- Payment facts (invoices, allocations, discount terms, instalments,
-  deductions, "paid on behalf of") are extracted with the exact quote and
-  page/line they came from
-- The agent proposes per-invoice allocations and, only when a document
-  supports them, an early-payment discount or a customer deduction
-- Deterministic Python validates every number; conflicting or insufficient
-  evidence keeps the receipt in review
-- A reviewer approves, rejects or requests more evidence; an approved
-  resolution is applied exactly once and recorded in an audit trail
-- Controls are recalculated per currency; a break leaves the report
-  unfinalised and writes a diagnostic workbook
-
-See [Evidence-Based Exception Resolution](#evidence-based-exception-resolution).
-
-### Evidence-Enriched Cash Application
-
-- Optional structured inputs (Excel or CSV): Customer Master, Contract and Payment Schedule, Remittance Advice. They are validated and turned into per-receipt facts **before** matching
-- Remittance allocations and contract instalments settle receipts the bank memo alone cannot, through the same engine and controls; conflicting or ambiguous evidence always goes to review
-- Deductions stated in a remittance are proposed as Authorized or Unauthorized against the contract and never applied without a reviewer
-- Optional read-only Gmail sync (plus a synthetic local mailbox): incremental, deduplicated, parsed once; email facts feed review and the AI only
-- One reconciliation run on all available data; the before/after effect of the structured inputs is measured by an offline benchmark (tests and `--compare`), not a product page
-
-See [Evidence-Enriched Cash Application](#evidence-enriched-cash-application).
-
-### Financial Policy Enforcement
-
-- One deterministic policy decision per receipt (`agent/policy.py`), with rule results FP-01 to FP-10: customer identity, invoice eligibility, hold restrictions, currency, amount conservation, duplicates, evidence, adjustments, proposal validation and approval
-- An AI proposal that breaks a blocking rule is shown as **AI Recommendation Overridden by Financial Policy**, with its authorized allocation set to zero
-- The approval write-back enforces the same decision, so neither the UI nor an edit in Excel can apply a blocked proposal
-
-### Enterprise Reporting Package
-
-- The workbook opens on an Executive Dashboard: workflow statuses, KPI cards, cash application by currency, control center and management attention
-- Amounts are never added across currencies; a consolidated total requires an FX-rate file
-- Match, Review and Posting status are independent; Match Status is mutually exclusive
-- Exception Analysis, Action & Review Queue, AR Aging & Customer Risk, Control Reconciliation, AI Decision & Evidence, Metric Definitions and Run Metadata sheets
-
-### AR Intelligence Review Application
-
-- A multipage Streamlit application with 10 pages: Overview, Data Import, Reconciliation, Exception Workbench, Exception Investigation, Evidence Center, Financial Controls, Reports, Audit History and Settings
-- Every figure comes from the backend; the UI adds no financial logic
-
-See [AR Intelligence Review Application](#ar-intelligence-review-application).
-
-### What one run produces
-
-![Reconciliation run results: receipt outcomes, top AI exception types and control totals](docs/images/results.png)
-
----
-
-## Architecture
-
-```mermaid
-flowchart TD
-    IN["Bank Statement + Open AR (Excel)"] --> ENG["Deterministic matching engine<br/>services/reconciliation.py"]
-    STR["Optional structured inputs<br/>Customer Master, Contract Schedule,<br/>Remittance Advice"] --> ENR["Enrichment: validate, resolve,<br/>flag conflicts - enrichment/"]
-    ENR -->|facts before matching| ENG
-    MAIL["Gmail (read-only) / local mailbox"] --> EV
-    ENG --> MATCH["Matched receipts<br/>result kept, no AI"]
-    ENG --> NR["Needs Review"]
-    DOCS["Supporting documents<br/>contracts, emails, remittances"] --> EV["Evidence: store, parse, extract facts<br/>evidence/"]
-    NR --> AG["AI exception agent<br/>rules backend or LLM - agent/"]
-    EV --> AG
-    AG --> VAL["Deterministic validation<br/>validator.py, resolution.py"]
-    VAL --> POL["Financial policy decision<br/>agent/policy.py"]
-    POL --> HUM["Human review<br/>APPROVE / REJECT / MORE_EVIDENCE"]
-    HUM -->|approved and allowed| APP["Apply once (Resolution ID)<br/>policy re-checked"]
-    MATCH --> CTRL["Controls per currency<br/>services/controls.py"]
-    APP --> CTRL
-    CTRL -->|all tie| REP["Excel reporting package<br/>reporting/"]
-    CTRL -->|break| FAIL["*_FAILED.xlsx diagnostics"]
-    REP --> UI["AR Intelligence review application<br/>app/"]
-```
-
-**The control boundary.** The deterministic engine is the only component that can
-move money. The AI agent analyzes, explains and recommends; it never applies a
-reconciliation on its own. Every AI proposal must pass the validator and the
-financial policy, and it is written back to AR only after a person approves it.
-
-**The output boundary.** Confirmed rule-based matches and AI suggestions are
-reported separately and never merged into one column, and AI-generated content
-is labeled as such in both the report and the application.
-
-![Architecture of the reconciliation engine and AI exception agent](docs/images/architecture.png)
-
-### The code layout
-
-The code is layered so that the dependency direction is always downwards and a
-business rule can be found in one place:
-
-| Layer | Package | Contains |
-|---|---|---|
-| Primitives | `core/` | Cell parsing, money, the column vocabulary |
-| Policies | `rules/` | Thresholds, tolerances, the controlled taxonomies |
-| Decisions | `matching/` | The matching algorithms and their controls |
-| Advice | `agent/`, `llm/` | Context building, prompting, validation, LLM clients |
-| Evidence | `evidence/` | Document store, parsers, fact extraction, conflicts |
-| Policy | `agent/policy.py` | The deterministic decision on whether a proposal may be executed |
-| Workflows | `services/`, `agent/workflow.py` | Reconciliation, controls, analysis, decisions, application |
-| Reporting | `reporting/` | Report metrics, aging, exceptions, controls matrix, Excel rendering |
-| I/O | `io/` | Reading, writing, integrity checks and formatting workbooks |
-| Presentation | `app/` | The AR Intelligence review application (UI only) |
-
-A layer may use the layers below it and never the ones above. The rules in
-`rules/policies.py` are the ones a Finance reviewer would audit: every tolerance
-and every exception taxonomy is stated once, with the reason it has that value.
+Screenshots are regenerated with `scripts/capture_ui_screenshots.py` (see [Quick Start](#quick-start)).
 
 ---
 
@@ -324,6 +239,7 @@ and every exception taxonomy is stated once, with the reason it has that value.
 | Language | Python 3.12 | In use |
 | Data Processing | Pandas | In use |
 | Excel Processing | OpenPyXL | In use |
+| Business ledger, Mock ERP | SQLite (Python `sqlite3`) | In use |
 | AI (exception analysis) | OpenAI-compatible chat API | In use, optional |
 | Document parsing | pypdf, Python `email` | In use |
 | Review application | Streamlit, Plotly | In use, optional (`requirements-ui.txt`) |
@@ -340,7 +256,7 @@ and every exception taxonomy is stated once, with the reason it has that value.
 │   ├── config.py                   # Project-relative paths and settings
 │   ├── cli.py                      # ar-reconcile, ar-agent, ar-evidence
 │   ├── core/                       # primitives.py (money, text), schema.py (columns)
-│   ├── rules/policies.py           # Thresholds, tolerances, taxonomies
+│   ├── rules/                      # policies.py (thresholds, taxonomies), config.py + rules_config.json (versioned policies)
 │   ├── matching/                   # The matching engine (memo, subset sum, candidates, application)
 │   ├── agent/                      # The AI exception agent
 │   │   ├── context.py              #   Candidate pool and analysis context (with evidence)
@@ -352,12 +268,14 @@ and every exception taxonomy is stated once, with the reason it has that value.
 │   │   ├── policy.py               #   Financial policy decision (FP-01 to FP-10)
 │   │   ├── workflow.py             #   Analyze, record decision, apply
 │   │   └── exception_agent.py      #   The agent, the approval write-back, its CLI
-│   ├── enrichment/                 # Structured inputs: loaders, resolution, demo pack, offline benchmark
+│   ├── enrichment/                 # Structured inputs: loaders, resolution, settlements, demo pack, offline benchmark
 │   ├── evidence/                   # Supporting documents: store, parsers, extraction, samples
 │   │   └── mail/                   #   Read-only mailbox sync (local .eml folder, Gmail) and email payment records
 │   ├── reporting/                  # Enterprise report: metrics, aging, exceptions, controls, Excel
 │   ├── llm/backend.py              # OpenAI-compatible chat backend
-│   ├── services/                   # reconciliation.py, controls.py, review_rows.py
+│   ├── services/                   # reconciliation.py, controls.py, lifecycle.py (runs, reprocess, posting), review_rows.py
+│   ├── ledger/                     # Business ledger (SQLite): runs, receipts, invoices, allocations, posting batches
+│   ├── erp/                        # Mock ERP (SQLite) and its adapter
 │   └── io/                         # workbook.py, integrity.py, report_views.py
 ├── app/                            # AR Intelligence review application
 │   ├── review_app.py               #   Entry point and navigation
@@ -375,13 +293,14 @@ and every exception taxonomy is stated once, with the reason it has that value.
 │   ├── show_result.py              #   Inspect the result from the terminal
 │   ├── check_regression.py         #   Compare a run against the baseline
 │   ├── compare_runs.py             #   Compare business results of two runs
-│   ├── make_images.py              #   Regenerate the README images
+│   ├── make_images.py              #   Regenerate the README results chart
 │   └── capture_ui_screenshots.py   #   Capture the application screenshots
 ├── data/
 │   ├── input/                      # Source workbooks (read-only, synthetic)
 │   ├── output/                     # Sample report from the synthetic data (committed)
 │   ├── sample/evidence/            # Synthetic supporting documents
 │   ├── sample/enriched/            # Synthetic Customer Master, contracts, remittances, mailbox, ground truth
+│   ├── workspace/                  # Review application workspace (local, gitignored)
 │   └── baseline.json               # Metrics a run must reproduce
 ├── tests/                          # pytest suite (see Testing)
 ├── docs/                           # Design notes, data dictionary, metric definitions, images
@@ -511,13 +430,7 @@ Open the result workbook. The `AI Exception Review` sheet holds the AI's
 suggestion for every receipt the engine could not settle: the exception type,
 the root cause, the proposed invoice and amount, and the reasoning behind it.
 
-This is where the MVP ends. The report is the deliverable — read it, check the
-evidence, and decide what to do next.
-
-### 6. Optionally apply human approvals
-
-> Not part of the MVP scope — this is an optional local path for acting on the
-> report. See [Roadmap](#roadmap).
+### 6. Apply human approvals
 
 If you want the agent's proposals applied back to AR, set `Approval` to
 `APPROVE` on the rows you accept, then run:
@@ -549,33 +462,46 @@ Then, in the browser:
 
 1. In **Settings**, enter your reviewer name.
 2. In **Data Import**, choose *Use Demo Data* (or upload your own files) and run the reconciliation. The run uses every available input once; there is no separate baseline run.
-3. Read the results on the **Overview**.
+3. Read the results on the **Overview** and the **Reconciliation** page.
 4. Investigate from the **Exception Workbench**. Load the sample documents in the **Evidence Center** to see evidence-based resolutions.
-5. Record decisions on the **Exception Investigation** page, apply the approved ones, then check **Financial Controls** and download the package from **Reports**.
+5. Record decisions on the **Exception Investigation** page, apply the approved ones, then check **Financial Controls**.
+6. Post confirmed allocations to the Mock ERP on the **Posting** page, and download the package from **Reports**.
 
 The full demo, with the synthetic sample documents, is in
 [docs/evidence_resolution.md](docs/evidence_resolution.md#9-demo).
 
-### 8. Run the tests
+### 8. Run continuously with the business ledger
+
+```bash
+python scripts/run_reconciliation.py --ledger data/ledger/ar_ledger.db --output result.xlsx            # new run
+python scripts/run_reconciliation.py --ledger data/ledger/ar_ledger.db --output result.xlsx --reprocess
+```
+
+See [Continuous Reconciliation](#continuous-reconciliation-ledger-posting-and-mock-erp).
+
+### 9. Run the tests
 
 ```bash
 python -m pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest tests/
 ```
 
-The suite covers the money and text primitives, the matching engine, the AI
-agent's safety rules and the human approval gate. It runs against the sample
-data in this repository, so it exercises the real rules rather than a model of
-them.
+See [Testing](#testing).
 
-### 9. Regenerate the README images
+### 10. Regenerate the README images
 
-The pictures in this README are built from a real run, so the numbers in them
-are the numbers the project actually produces.
+The results chart is built from a real run, so its numbers are the numbers the
+project actually produces. The screenshots are captured from the running
+application with the demo data; run the application on its own temporary
+workspace so your own data is never touched.
 
 ```bash
 python -m pip install -r requirements-dev.txt
-python scripts/make_images.py
+python scripts/make_images.py                      # docs/images/results.png
+
+AR_UI_WORKSPACE=temp streamlit run app/review_app.py --server.headless true --server.port 8502
+python scripts/capture_ui_screenshots.py --url http://localhost:8502                  # main workflow
+python scripts/capture_ui_screenshots.py --url http://localhost:8502 --flow enriched  # deductions, mailbox
 ```
 
 ---
@@ -602,16 +528,16 @@ guarded by a test.
 | `tests/test_matching_safety.py` | An unusable explicit reference (wrong customer, currency, ineligible, not in the AR, partly valid, already settled, not reconciling) is never replaced by an equal-amount invoice; memo vs. remittance conflicts; a capped combination search never auto-allocates. |
 | `tests/test_scope_and_text_safety.py` | Batch period and unverified AR as-of, scope warnings, CSV formula escaping that keeps numeric and negative amounts, formula text neutralised in diagnostic workbooks. |
 | `tests/test_review_app.py` | Headless AppTest runs of the multipage UI (skipped without Streamlit): Data Import offers only *Upload My Files* and *Use Demo Data*; Use Demo Data runs once on every structured input (no baseline run, no comparison sheet) and every page renders; no Enrichment Impact route; an unauthorized deduction cannot be approved and an authorized one is applied with the controls still tying. |
+| `tests/test_financial_controls.py`, `tests/test_financial_controls_ui.py` | Maker-checker authorization, append-only approval history, explicit execution scope, re-runs with carry-forward, reporting consistency. |
+| `tests/test_attention_drilldown_ui.py` | Management Attention drill-down: complete ID sets, exact scope, receipt vs. invoice exposure. |
+| `tests/test_lazy_report.py` | Report sheets generated on demand; an outdated report is never presented as current. |
 | `tests/test_report_views.py` | The report sheets: order, one match status per receipt, amounts tie to the detail sheets. |
 | `tests/test_enterprise_reporting.py` | Multi-currency handling, FX consolidation rules, status separation, denominators, controls per currency, aging boundaries, KPI accuracy, charts, formats, empty/large datasets, formula-injection guard. |
 
-Last full run (2026-11-28, before the Demo Data simplification): **358 passed**. The two-input run is unchanged by the
-enrichment work: `check_regression.py` reports *No regression: all baseline
-metrics match*, and `compare_runs.py` against a snapshot taken before the
-change reports *No business-result differences*. The later rule that an
-explicit invoice reference is never replaced by an amount match changed one
-sample receipt on purpose (BTRX-000169, USD 7,675.00, now in review); the
-baseline was re-recorded for it (see Scenario Coverage).
+The tests run against the synthetic data in this repository, so they exercise
+the real rules rather than a model of them. `tests/conftest.py` sets
+`AR_UI_WORKSPACE=temp`, so the application tests never write to the local
+workspace, business ledger or Mock ERP.
 
 ### The regression baseline
 
@@ -673,11 +599,14 @@ classifies the exception, explains the root cause and recommends a next action.
 ### Step 7 — Report
 
 The confirmed matches, the unmatched receipts, the AI suggestions and the
-control totals are written into the reconciliation results workbook. This is
-where the MVP ends: a human reads the report and decides what to do next.
+control totals are written into the reconciliation results workbook.
 
-An optional local path then applies the recommendations a human approved —
-see [Human-in-the-Loop Approval](#human-in-the-loop-approval).
+### Step 8 — Review, apply and post
+
+A reviewer decides on each AI proposal; approved and authorized applications
+are applied once and recorded in the ledger, and confirmed allocations are
+posted to the Mock ERP. See [Human-in-the-Loop Approval](#human-in-the-loop-approval)
+and [Continuous Reconciliation](#continuous-reconciliation-ledger-posting-and-mock-erp).
 
 ---
 
@@ -828,32 +757,105 @@ to downgrade — see [AI Exception Log](#ai-exception-log).
 
 ---
 
+## Financial Policy Enforcement
+
+Deterministic financial rules take precedence over AI recommendations.
+`agent/policy.py` evaluates the rules below for each receipt's current
+proposal. They read only deterministic data (memo scenario, AR status,
+amounts), never the recommendation text.
+
+| Rule | Control | Blocks execution when |
+|---|---|---|
+| FP-01 | Customer Identity | an invoice is outside the receipt's customer and currency (third parties only when documented) |
+| FP-02 | Invoice Eligibility | an invoice is disputed, on hold or closed |
+| FP-03 | Hold Restriction | the scenario is hold-only (collector hold, refund, chargeback, credit memo, lockbox batch, and on-account unless a document resolves it) |
+| FP-04 | Currency Consistency | invoice and receipt currencies differ |
+| FP-05 | Amount Conservation | the amount exceeds the receipt's gross amount or the open balance |
+| FP-06 | Duplicate Prevention | the receipt was already applied |
+| FP-07 | Evidence Requirements | linked documents are insufficient or conflicting |
+| FP-08 | Adjustment Authorization | (informational) adjustments that passed validation |
+| FP-09 | Proposal Validation | the proposal failed deterministic validation |
+| FP-10 | Approval Requirement | (informational) a reviewer must approve |
+
+An AI proposal that breaks a blocking rule is shown as **AI Recommendation
+Overridden by Financial Policy**, with its authorized allocation set to zero.
+The approval write-back enforces the same decision, so neither the UI nor an
+edit in Excel can apply a blocked proposal.
+
+**Example from the sample data:** BTRX-000168 is a Collector Hold on INV-900186.
+
+- AI recommendation: Hold / Escalate.
+- Potential allocation: USD 7,125.00.
+- Authorized allocation: USD 0.00.
+- Execution allowed: No.
+- Required action: obtain an authorized collector hold release.
+
+![Financial policy decision for a Collector Hold](docs/images/ui/after_06_policy_decision.png)
+
+---
+
 ## Human-in-the-Loop Approval
 
 The agent recommends. It does not decide.
 
-```
-AI recommendation ─► deterministic validation ─► financial policy decision
-                                                        │
-                       execution not allowed ◄──────────┤──────────► execution allowed
-                       (Approve disabled;                │            (Approve enabled)
-                        stays in review)                 ▼
-                                               Human review
-                     APPROVE ─► revalidated + policy re-checked ─► applied once ─► controls re-run
-                     REJECT / MORE_EVIDENCE ─► stays in Needs Review, recorded
+```mermaid
+flowchart LR
+    AI["AI recommendation"] --> VAL["Deterministic validation"]
+    VAL --> POL{"Financial policy<br/>allows execution?"}
+    POL -->|no| HOLD["Approve disabled<br/>stays in review"]
+    POL -->|yes| REV["Reviewer decision"]
+    REV -->|"REJECT / MORE_EVIDENCE"| HOLD
+    REV -->|DEFER| ONACC["Kept unapplied<br/>on account"]
+    REV -->|"SUBMIT (non-cash adjustment)"| AUTH["Finance Approver<br/>(maker-checker)"]
+    AUTH --> REV
+    REV -->|APPROVE| APPLY["Revalidated, policy re-checked<br/>applied once (Application ID)"]
+    APPLY --> CTRL["Controls re-run per currency"]
+    CTRL --> LED["Business ledger<br/>Confirmed, Ready to Post"]
 ```
 
-- **Decisions:** reviewers record APPROVE, REJECT or MORE_EVIDENCE, with their name, a timestamp and comments. They use the Exception Investigation page, the `AI Exception Review` sheet or `ar-evidence decide`.
+- **Decisions:** reviewers record APPROVE, REJECT, MORE_EVIDENCE, SUBMIT (an AR Analyst submits a non-cash adjustment for authorization) or DEFER (keep the cash unapplied on account), with their name, role, a timestamp and a reason. They use the Exception Investigation page, the `AI Exception Review` sheet or `ar-evidence decide`.
 - **Approval is a hard gate:** nothing is written to AR without it.
-- **Exactly once:** each approved resolution is applied once, tracked by its Resolution ID.
+- **Exactly once:** each approved resolution is applied once, tracked by a stable Application ID.
 - **Recorded:** every decision goes to Approval Records, and every balance change to the Audit Trail.
 - **Approve depends on the policy:** it is available only when the financial policy allows execution. The write-back re-checks the same policy, so approving a blocked proposal in Excel is refused too.
 - **Stale approvals are dropped:** an approval is carried over only while the proposal itself is unchanged.
 
-The review workflow is a **simulated** one. The reviewer name is self-declared,
-and there is no enterprise sign-in or role-based authorization.
+The review workflow is a **simulated** one. The reviewer name and role are
+self-declared, and there is no enterprise sign-in.
 
-![The human-in-the-loop approval workflow](docs/images/approval-workflow.png)
+---
+
+## Evidence-Based Exception Resolution
+
+```mermaid
+flowchart LR
+    NR["Pending Review<br/>receipt"] --> DOC["Documents<br/>PDF / EML / TXT / XLSX / CSV"]
+    DOC --> FACTS["Facts + quote<br/>+ page/line"]
+    FACTS --> AI["Agent proposal<br/>allocations, adjustments,<br/>citations"]
+    AI --> VAL["Deterministic<br/>validation"]
+    VAL --> REV["Reviewer:<br/>approve / reject /<br/>more evidence"]
+    REV --> APPLY["Apply once<br/>(Application ID)"]
+    APPLY --> CTRL["Controls per currency<br/>FINAL or FAILED"]
+```
+
+| Implemented | Not implemented (out of scope) |
+|---|---|
+| Manual upload of contracts, emails and remittance advice; read-only originals with hashes; read-only Gmail / local mailbox sync | Outlook, sending email, EDI 820, AP portals |
+| Deterministic extraction; optional LLM extraction kept only when the quote is in the document | OCR for scanned PDFs |
+| Evidence-aware rules and LLM backends with citations and sufficiency | Vector search, multi-agent orchestration |
+| Validation: candidate pool, open balances, gross cash cap, discount terms and window, stated deductions, third-party only when documented | Automatic GL posting, ERP or bank API integration |
+| Approve / reject / request more evidence; apply exactly once; approval records and audit trail | Multi-user approval service, SSO |
+| Cash completeness and AR roll-forward per currency; FAILED diagnostics | FX revaluation between currencies |
+
+Business decisions applied: **E1** non-cash adjustments only as Early Payment
+Discount or Customer Deduction, document-backed and approved, no write-offs;
+**E2** third-party payments only when a document names the invoice customer;
+**E3** only masked facts and short quotes are sent to an external LLM;
+**E4** optional Streamlit review UI; **E5** AI cash capped at the gross
+receipt, like the engine.
+
+Details, document requirements, the demo and known limitations:
+[docs/evidence_resolution.md](docs/evidence_resolution.md).
 
 ---
 
@@ -975,7 +977,7 @@ Review workload falls by only one receipt. The authorized and unauthorized deduc
 | Customer resolved by alias, no amount tie | BTRX-000188 | Review |
 | Duplicate remittance export / duplicate email | RA-1008, mailbox copy | Ignored; never applied twice |
 
-![Data Import with the demo data](docs/images/ui/after_20_enriched_import.png)
+![Data Import with the demo data](docs/images/ui/after_01_data_import.png)
 
 ![Structured evidence and a proposed deduction on the Investigation page](docs/images/ui/after_23_investigation_deduction.png)
 
@@ -1065,6 +1067,10 @@ python scripts/run_reconciliation.py --ledger data/ledger/ar_ledger.db --output 
 
 The UI workspace (`data/workspace`) is a single-user store.
 
+![Posting queue on the Posting page](docs/images/ui/after_16_posting.png)
+
+---
+
 ## Financial Controls: Authorization, Approval History, Re-runs
 
 **Three separate controls.** These apply to every non-cash adjustment (an early-payment discount or a customer deduction):
@@ -1108,43 +1114,9 @@ The review sheet holds only the current decision. A changed proposal voids the o
 
 ---
 
-## Evidence-Based Exception Resolution
-
-```mermaid
-flowchart LR
-    NR["Needs Review<br/>receipt"] --> DOC["Documents<br/>PDF / EML / TXT / XLSX / CSV"]
-    DOC --> FACTS["Facts + quote<br/>+ page/line"]
-    FACTS --> AI["Agent proposal<br/>allocations, adjustments,<br/>citations"]
-    AI --> VAL["Deterministic<br/>validation"]
-    VAL --> REV["Reviewer:<br/>approve / reject /<br/>more evidence"]
-    REV --> APPLY["Apply once<br/>(Resolution ID)"]
-    APPLY --> CTRL["Controls per currency<br/>FINAL or FAILED"]
-```
-
-| Implemented | Not implemented (out of scope) |
-|---|---|
-| Manual upload of contracts, emails and remittance advice; read-only originals with hashes; read-only Gmail / local mailbox sync | Outlook, sending email, EDI 820, AP portals |
-| Deterministic extraction; optional LLM extraction kept only when the quote is in the document | OCR for scanned PDFs |
-| Evidence-aware rules and LLM backends with citations and sufficiency | Vector search, multi-agent orchestration |
-| Validation: candidate pool, open balances, gross cash cap, discount terms and window, stated deductions, third-party only when documented | Automatic GL posting, ERP or bank API integration |
-| Approve / reject / request more evidence; apply exactly once; approval records and audit trail | Multi-user approval service, SSO |
-| Cash completeness and AR roll-forward per currency; FAILED diagnostics | FX revaluation between currencies |
-
-Business decisions applied: **E1** non-cash adjustments only as Early Payment
-Discount or Customer Deduction, document-backed and approved, no write-offs;
-**E2** third-party payments only when a document names the invoice customer;
-**E3** only masked facts and short quotes are sent to an external LLM;
-**E4** optional Streamlit review UI; **E5** AI cash capped at the gross
-receipt, like the engine.
-
-Details, document requirements, the demo and known limitations:
-[docs/evidence_resolution.md](docs/evidence_resolution.md).
-
----
-
 ## Output
 
-The MVP produces one workbook. It carries the matching evidence for every row
+Each run produces one workbook. It carries the matching evidence for every row
 — the source transaction ID, the rule that fired, the discrepancy and the
 reasoning — so a reviewer can judge each match without opening the source
 files.
@@ -1241,7 +1213,7 @@ matched safely, so it is reported instead of silently skipped.
 | `AR Status`, `Reconciliation Status` | The status that contradicts the open amount. |
 | `Recommendation` | What to do about it — review the ERP data sync or the source mapping. |
 
-**The sheet is empty in this repository, and that is the expected result.**
+**The sheet is empty in the committed sample, and that is the expected result.**
 The sample dataset has 191 AR rows and every one of them is `Open` in both
 `AR Status` and `Reconciliation Status`, so there is no inconsistent row to
 report. The sheet keeps its headers even when it is empty, so a reviewer can
@@ -1270,7 +1242,7 @@ review sheet, and every time the reviewer's approval was **acted on**.
 | `Rejected` | The approval could not be carried out — the row named no invoice, the invoice carried no open balance, the amount was zero or negative, or the invoice had already been applied by another receipt. The reason is in `Detail`. |
 | `Skipped` | The receipt had already been applied to AR. Re-running never applies the same cash twice. |
 
-**The sheet is empty in this repository, and that is also the expected
+**The sheet is empty in the committed sample, and that is also the expected
 result.** The deterministic rules backend already recommends `Manual Review`,
 `Hold / Escalate` or `Return to Customer` for every receipt it cannot settle
 confidently — the most conservative action available — so there is nothing
@@ -1290,166 +1262,31 @@ same shape.
 
 ---
 
-## Current Capabilities
+## Scope and Limitations
+
+This is a portfolio project built on synthetic data: a working, demonstrable
+cash application agent, not an ERP.
 
 **Implemented**
 
-- Invoice reference matching from free-text memos
-- Customer & currency validation
-- Exact amount matching
-- Multi-invoice subset-sum matching
-- Partial payment, short pay and overpayment handling
-- Bank fee processing
-- Duplicate payment detection
-- Installment handling across multiple receipts
-- Parent/child customer and missing-customer-ID fallbacks
-- Exception reporting and control totals
-- AI exception analysis with a deterministic and an LLM backend
-- Human approval gate with an idempotent write-back
-- Evidence-based exception resolution: document upload, fact extraction with
-  citations, evidence-aware AI recommendations, deterministic validation,
-  approve / reject / request more evidence, apply-once, audit trail
-- Cash completeness and AR roll-forward controls, per currency, with FAILED
-  diagnostics on a break
-- Evidence-enriched cash application: Customer Master, Contract and Payment
-  Schedule and Remittance Advice applied before matching; proposed deductions
-  with reviewer decisions; read-only Gmail and local mailbox sync; an offline
-  before/after benchmark
-- Enterprise Excel reporting package (Executive Dashboard, per-currency figures,
-  metric definitions, AR aging, control matrix)
+- Deterministic matching engine with per-currency cash control and AR roll-forward
+- AI exception analysis with a deterministic and an LLM backend behind one validator
 - Deterministic financial policy decision, enforced at approval
-- AR Intelligence multipage review application (Streamlit, optional)
-- Automated test suite covering the matching rules, the AI safety rules and
-  the approval gate
-- Continuous integration with a stored regression baseline
+- Human review with append-only approval history, maker-checker for non-cash adjustments and apply-once applications
+- Evidence-based resolution from documents, structured inputs and a read-only mailbox
+- Business ledger across runs, Reprocess Exceptions, and posting to a Mock ERP
+- Enterprise Excel reporting package and the AR Intelligence review application
+- Automated tests and a stored regression baseline in continuous integration
 
-**Planned / not implemented**
+**Not implemented (by design)**
 
-- Remittance formats beyond the documented CSV / Excel layout (EDI 820,
-  AP portals, lockbox files)
-- An FX rate source for consolidated reporting
-- A persistent, cross-session audit store
-- Enterprise sign-in and role-based approval; Escalate / Modify review actions
-
-**Out of scope for the MVP**
-
-- Automated posting to a general ledger
-- Approval workflow service, email notification and SSO
-- Multi-currency revaluation and FX rate tables
-- Persistent storage (the engine is file-based by design)
-
-See [Roadmap](#roadmap) for why each of these was dropped and what the MVP
-scope is instead.
-
----
-
-## Roadmap
-
-The goal is a portfolio-ready Finance AI Agent MVP: a working, demonstrable
-agent — not an ERP platform.
-
-**MVP scope**
-
-| | |
-|---|---|
-| Input | Bank Statement Excel + AR Open Items Excel, plus optional supporting documents (contracts, emails, remittance advice) |
-| Output | Reconciliation Results Excel |
-| Storage | None. File-based, read-only sources |
-
-The MVP stops at the report. It reads two workbooks, reconciles them against
-deterministic rules, adds AI suggestions for the receipts it cannot settle,
-and writes everything — the evidence and the suggestions — into one Excel
-report for a human to read.
-
-**Delivered**
-
-- [x] Rule-based reconciliation engine — deterministic matching in exact
-      integer cents, one-to-one and one-to-many
-- [x] Matching evidence in the report — source transaction IDs, the rule that
-      fired, the discrepancy and the reasoning, per row
-- [x] AI exception investigation and matching suggestions — deterministic and
-      LLM backends behind one interface; suggestions are written to the report
-      as proposals, never applied
-- [x] Clear separation of confirmed and suggested — rule-based matches and
-      AI-suggested matches are reported separately and are never mixed
-- [x] Duplicate-application prevention — a receipt is never applied twice
-- [x] Regression tests — 286 tests and a stored baseline (UI tests pending)
-- [x] Enterprise reporting package with per-currency controls
-- [x] Financial policy enforcement at approval
-- [x] AR Intelligence multipage review application
-- [x] Evidence-based exception resolution — the three steps of the target
-      workflow below
-
-**Target workflow — implemented**
-
-The existing engine stays Stage 1. Receipts the engine matches keep their
-result with no AI involvement. Receipts that need review go through three
-steps (①–③) before everything flows into the financial controls and the
-final report. All three are implemented; see
-[docs/evidence_resolution.md](docs/evidence_resolution.md).
-
-```mermaid
-flowchart TD
-    BANK["🏦 <b>Bank Statement</b><br/>银行流水"]
-    AR["▦ <b>AR Detail</b><br/>应收账款明细"]
-    ENGINE["<b>Stage 1 — Reconciliation Engine</b><br/>已有对账引擎，继续完善"]
-    MATCHED["✅ <b>Matched</b><br/>匹配成功"]
-    REVIEW["❗ <b>Needs Review</b><br/>待审核异常"]
-    KEEP["<b>保留对账结果</b><br/>不需要 AI 干预"]
-    UPLOAD["📄✉️ <b>上传合同和邮件</b><br/>新增功能 ①"]
-    EVIDENCE["<b>AI Evidence Analysis</b><br/>新增功能 ②：提取证据、解释异常"]
-    HUMAN["<b>Human Review</b><br/>新增功能 ③：确认匹配建议"]
-    REPORT["<b>Financial Controls &amp; Final Report</b><br/>扩展现有财务控制与报告模块"]
-
-    BANK --> ENGINE
-    AR --> ENGINE
-    ENGINE --> MATCHED
-    ENGINE --> REVIEW
-    MATCHED --> KEEP
-    REVIEW --> UPLOAD
-    UPLOAD --> EVIDENCE
-    EVIDENCE --> HUMAN
-    KEEP --> REPORT
-    HUMAN --> REPORT
-
-    classDef new fill:#eef4ff,stroke:#4a6fa5,color:#1b2a41;
-    classDef ok fill:#eaf6ec,stroke:#2e7d32,color:#1b3d1f;
-    classDef warn fill:#fdf0e6,stroke:#b5541c,color:#4a2410;
-    class UPLOAD,EVIDENCE,HUMAN new;
-    class MATCHED,KEEP ok;
-    class REVIEW warn;
-```
-
-| Step | Status | Purpose |
-|---|---|---|
-| Bank Statement + AR Detail | Existing | Source inputs |
-| Stage 1 — Reconciliation Engine | Existing, being improved | Deterministic matching and routing |
-| Matched → keep result | Existing | No AI intervention for confirmed matches |
-| ① Upload contracts and emails | Implemented | Supporting documents for receipts that need review |
-| ② AI Evidence Analysis | Implemented | Extract evidence and explain the exception |
-| ③ Human Review | Implemented | A reviewer confirms or rejects the matching suggestion |
-| Financial Controls & Final Report | Implemented (extended) | Cash control, AR roll-forward and audit trail, per currency |
-
-**Out of scope for the MVP**
-
-The MVP deliberately stops at the report. These were considered and dropped:
-
-| Dropped | Why |
-|---|---|
-| Approval workflow service | The MVP produces a report for a human to read and act on. A hosted approval flow is a deployment decision, not a demonstration requirement |
-| Email notifications | The reviewer opens the report. Notification is a deployment decision |
-| SSO | There is no multi-tenant user model in the MVP |
-| GL posting | The agent never posts. It advises |
-| Complex audit trail | The report carries the evidence per row. A separate audit system is not needed to show the reasoning |
-| PostgreSQL | The engine is file-based by design |
-| n8n workflow automation | Two script invocations are the whole workflow |
-| Power BI dashboard | The Excel report answers the questions a dashboard would |
-| Live ERP integration | Nothing posts to a ledger. The agent advises; a human decides |
-
-The local approval path described in
-[Human-in-the-Loop Approval](#human-in-the-loop-approval) still works and is
-still useful for a local walkthrough, but it is not part of the MVP scope
-above.
+- Real ERP, bank, GL or payment-provider APIs; the Mock ERP is a local simulation
+- Enterprise sign-in, SSO and real role-based authorization; roles are self-declared
+- Multi-user workspaces and an asynchronous posting queue
+- A reversal workflow for posted entries; FX revaluation and FX difference postings
+- Remittance formats beyond the documented CSV / Excel layout (EDI 820, AP portals, lockbox files)
+- OCR for scanned PDFs
+- Automatic splitting of a combined multi-customer payout
 
 ---
 
@@ -1472,8 +1309,6 @@ Potential use cases include:
 - [Reconciliation Logic](docs/reconciliation_logic.md) — matching rules, output statuses, match methods
 - [AI Exception Agent](docs/ai_exception_agent.md) — the agent's design, safety rules and review workflow
 - [Free and Open-Source Model Backends](docs/local_models.md) — running the agent on a free local model
-- [Enterprise UI Redesign Plan](docs/enterprise_ui_redesign_plan.md) — UI review findings, architecture and the policy control gap
-- [UI Implementation Status](docs/ui_implementation_status.md) — page status, backend changes, limitations, next steps
 - [Reporting Architecture](docs/reporting_architecture.md) — enterprise report design, sheet mapping, before/after, limitations
 - [Metric Definitions](docs/metric_definitions.md) — definition, source, formula, denominator and currency treatment of every metric
 - [Evidence-Based Exception Resolution](docs/evidence_resolution.md) — documents, extraction, validation, review, controls, demo, limitations
