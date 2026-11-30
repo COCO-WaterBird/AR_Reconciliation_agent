@@ -793,8 +793,14 @@ def confirm_receipt(txn: str, reason: str) -> tuple[bool, str]:
     if not reviewer:
         return False, "Enter your name as reviewer in Settings first."
     try:
-        count = ledger().confirm_proposals(txn, reviewer, reason)
-        return True, f"{count} proposed allocation(s) confirmed; they move to the posting queue once ready."
+        from ar_reconciliation.ledger import AUTHORIZED_KINDS
+
+        led = ledger()
+        count = led.confirm_proposals(txn, reviewer, reason)
+        held = [a for a in led.allocations(txn, ["PROPOSED"]) if a["kind"] in AUTHORIZED_KINDS]
+        note = (f" {len(held)} discount/deduction proposal(s) stay pending: they need independent authorization "
+                "and are applied through Apply Approved Decisions.") if held else ""
+        return True, f"{count} proposed allocation(s) confirmed; they move to the posting queue once ready.{note}"
     except LedgerError as exc:
         return False, str(exc)
 

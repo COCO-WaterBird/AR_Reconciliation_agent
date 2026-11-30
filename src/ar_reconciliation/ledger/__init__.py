@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ar_reconciliation.ledger.store import (
     KINDS,
+    AUTHORIZED_KINDS,
     NONCASH_KINDS,
     RESERVING,
     UNPOSTED_RESERVING,
@@ -15,6 +16,7 @@ from ar_reconciliation.ledger.store import (
 
 __all__ = [
     "KINDS",
+    "AUTHORIZED_KINDS",
     "NONCASH_KINDS",
     "RESERVING",
     "UNPOSTED_RESERVING",
