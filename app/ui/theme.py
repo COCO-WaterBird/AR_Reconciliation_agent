@@ -137,10 +137,6 @@ div[data-testid="stTabs"] button p {{ font-weight:600; }}
 .imp-scope .fld {{ border:1px solid {BORDER}; border-radius:7px; padding:7px 10px; margin-top:5px; font-size:0.9rem;
   color:{TEXT}; background:#FBFCFD; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 .imp-scope .hint {{ font-size:0.72rem; color:{MUTED}; margin-top:3px; min-height:1em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
-.imp-ready {{ background:{CARD}; border:1px solid {BORDER}; border-radius:10px; padding:12px 16px 14px 16px; margin-bottom:1rem; }}
-.imp-ready .top {{ display:flex; justify-content:space-between; align-items:baseline; gap:12px; font-size:0.95rem; color:{TEXT}; }}
-.imp-ready .bar {{ height:7px; background:#E5E9EF; border-radius:999px; margin-top:10px; overflow:hidden; }}
-.imp-ready .bar div {{ height:100%; background:{TEAL}; border-radius:999px; }}
 .pill {{ display:inline-block; padding:2px 9px; border-radius:999px; font-size:0.74rem; font-weight:650; white-space:nowrap; }}
 .pill.ok {{ background:#E8F4EF; color:{GREEN}; }}
 .pill.warn {{ background:#FBF0DC; color:#8A5A00; }}
