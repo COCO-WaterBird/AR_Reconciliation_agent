@@ -123,3 +123,39 @@ def test_demo_data_deduction_review(monkeypatch):
     assert ar.loc["INV-900175", "Approved Adjustment Amount"] == pytest.approx(251.25)
     controls = pd.read_excel(result, sheet_name="Summary")
     assert "FAILED" not in controls.astype(str).to_string()
+
+
+def test_reconciliation_has_bank_and_ar_tabs_from_the_same_data(monkeypatch):
+    """The AR Invoices tab and the Overview AR summary reuse the run's AR sheet and ledger (no second run)."""
+    from ar_reconciliation.ledger import Ledger
+    from ar_reconciliation.reporting import build_report_model
+    from ar_reconciliation.reporting.invoices import invoice_summary, invoice_view
+
+    at = start(monkeypatch, "Use Demo Data")
+    workspace = Path(at.session_state["workspace"])
+    at.switch_page("views/reconciliation.py").run()
+    assert not at.exception, at.exception
+    assert [t.label for t in at.tabs] == ["Bank Receipts", "AR Invoices"]
+    frames = [df.value for df in at.dataframe]
+    sheets = pd.read_excel(workspace / "Reconciliation_Result.xlsx", sheet_name=None)
+    ar = sheets["Reconciled Open AR"]
+    bank = sheets["Processed Bank Receipts"]
+    assert any(len(f) == len(bank) and "Bank Receipt ID" in f for f in frames)       # bank view unchanged
+    ar_frame = next(f for f in frames if "AR Status (Projected)" in f)
+    assert len(ar_frame) == len(ar)
+
+    expected = invoice_summary(invoice_view(ar, build_report_model(sheets).aging_detail,
+                                            pd.DataFrame(Ledger(workspace / "ledger.db").allocations())))
+    at.switch_page("views/overview.py").run()
+    assert not at.exception, at.exception
+    page = " ".join(m.value for m in at.markdown)
+    assert "Bank Receipt Summary" in page and "AR Invoice Summary" in page
+    shown = next(df.value for df in at.dataframe if "Count Clearance Rate" in df.value)
+    assert list(shown["Currency"]) == list(expected["Currency"])
+    assert (shown["Cash Applied (This Run)"] * 100).round().astype(int).tolist() == \
+        expected["Cash Applied (This Run)"].tolist()
+    # Bank and AR sides apply the same cash in every currency.
+    applied = bank.assign(c=bank["AR Applied Amount Total"].fillna(0).apply(lambda v: round(float(v) * 100))) \
+        .groupby("Currency")["c"].sum()
+    for _, row in expected.iterrows():
+        assert int(applied.get(row["Currency"], 0)) == int(row["Cash Applied (This Run)"]), row["Currency"]

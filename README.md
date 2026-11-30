@@ -197,9 +197,9 @@ streamlit run app/review_app.py
 
 | Page | Purpose |
 |---|---|
-| Overview | Executive summary: workflow statuses, KPIs, match vs. review status, cash application by currency, ledger balances, exceptions, controls, management attention |
+| Overview | Executive summary: a Bank Receipt Summary (KPIs, match vs. review status, cash application by currency, ledger balances) and an AR Invoice Summary (projected clearance by count and by amount, per currency, with ledger lifecycle stages), exceptions, controls, management attention |
 | Data Import | Choose *Upload My Files* or *Use Demo Data* (the complete synthetic pack: bank, ERP AR, customer master, contract and payment schedule, remittance advice, payment emails); optional structured inputs for uploads; validate, preview, run once |
-| Reconciliation | Every receipt with its result. Views use the same status definitions as the Overview; each row ties: Gross = Previously Applied + Applied + Fee / Rounding + Held for Review + Unapplied Cash |
+| Reconciliation | Two tabs over the same allocations. **Bank Receipts**: every receipt with its result; views use the same status definitions as the Overview; each row ties: Gross = Previously Applied + Applied + Fee / Rounding + Held for Review + Unapplied Cash. **AR Invoices**: every invoice with its opening balance for this run, cash applied, authorized adjustments, projected remaining balance and AR status (Fully / Partially / Uncleared, Previously Allocated, Credit Balance), ledger amounts by stage (Proposed, Confirmed - Not Posted, Posted to ERP), posting status, aging and related receipts; select one to trace its allocations, postings and approvals |
 | Exception Workbench | Prioritized queue with search, filters, sorting, batch investigation, batch apply with a scope preview, Reprocess Exceptions |
 | Exception Investigation | One receipt: bank transaction vs. candidate invoices, evidence, AI analysis (labeled), rule results, final policy decision, review, ledger allocations |
 | Evidence Center | Document upload and linking; read-only mailbox sync (demo mailbox, optional Gmail); lifecycle Uploaded, Parsed, Linked, Retrieved, Cited |
