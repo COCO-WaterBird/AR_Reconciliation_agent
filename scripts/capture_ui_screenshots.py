@@ -5,7 +5,7 @@ Capture screenshots of the running review application (docs/images/ui/).
     streamlit run app/review_app.py --server.headless true --server.port 8501
     python scripts/capture_ui_screenshots.py [--url http://localhost:8501]
 
-Drives the real workflow with the synthetic sample data through the UI
+Drives the real workflow with the synthetic demo data through the UI
 (clicks, not shortcuts): import, run, review results, investigate, attach
 sample documents, re-investigate, controls, reports, audit, settings.
 Requires the optional 'playwright' package and an installed Chrome.
@@ -27,7 +27,7 @@ def main() -> int:
     parser.add_argument("--url", default="http://localhost:8501")
     parser.add_argument("--width", type=int, default=1512)
     parser.add_argument("--flow", choices=["baseline", "enriched"], default="baseline",
-                        help="baseline: the two-input workflow; enriched: the synthetic enriched demo")
+                        help="baseline: the main review workflow; enriched: deductions and mailbox (both on Use Demo Data)")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
 
@@ -131,7 +131,7 @@ def run_flow(page, args, settle, nav, shot) -> None:
 
 
 def run_enriched_flow(page, args, settle, nav, shot) -> None:
-    """Data Import -> Synthetic Enriched Demo -> Enrichment Impact -> evidence and deductions."""
+    """Data Import -> Use Demo Data -> reconciliation, evidence and deductions."""
     page.goto(args.url, wait_until="networkidle")
     settle(4000)
     nav("Settings")
@@ -140,12 +140,11 @@ def run_enriched_flow(page, args, settle, nav, shot) -> None:
     settle()
 
     nav("Data Import")
-    page.get_by_text("Use Synthetic Enriched Demo").click()
+    page.get_by_text("Use Demo Data").click()
     settle()
     shot("20_enriched_import")
     page.get_by_role("button", name="Run Reconciliation").click()
     settle(20000)
-    shot("21_enrichment_impact")
 
     nav("Reconciliation")
     shot("22_reconciliation_evidence_source", full=False)

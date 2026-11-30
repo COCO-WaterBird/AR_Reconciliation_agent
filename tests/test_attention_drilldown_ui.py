@@ -27,7 +27,7 @@ def _button(at: AppTest, prefix: str):
 
 def _run_sample(at: AppTest) -> None:
     at.switch_page("views/data_import.py").run()
-    at.radio(key="data_source").set_value("Use Synthetic Sample Data").run()
+    at.radio(key="data_source").set_value("Use Demo Data").run()
     _button(at, "Run Reconciliation").click().run()
     assert not at.exception, at.exception
 

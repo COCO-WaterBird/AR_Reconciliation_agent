@@ -19,7 +19,7 @@ import streamlit as st
 
 _DEFAULTS: dict[str, Any] = {
     "run": None,               # metadata of the current reconciliation run
-    "data_source": "Use Synthetic Sample Data",
+    "data_source": "Use Demo Data",
     "reviewer": "",
     "role": "AR Analyst",          # simulated demo role (not authentication)
     "use_llm": False,

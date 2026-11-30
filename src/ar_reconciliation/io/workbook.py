@@ -289,7 +289,6 @@ def apply_workbook_formatting(output_file: Path, sheets: Iterable[str] | None = 
         "Approval Records": 2,
         "Audit Trail": 2,
         "Control Breaks": 1,
-        "Enrichment Comparison": 1,
         "Proposed Deductions": 2,
         "Data Sources & Enrichment": 1,
     }

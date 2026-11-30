@@ -39,8 +39,7 @@ WHT = "DED-BTRX-000158-INV-900175"
 HEADER = 3  # header row of the report detail sheets (see test_enterprise_reporting)
 DATA_SHEETS = ["Processed Bank Receipts", "Reconciled Open AR", "Unmatched Bank Receipts", "AI Exception Review",
                "AI Exception Log", "Approval Records", "Audit Trail", "Data Quality Checks", "Summary",
-               "Supporting Documents", "Extracted Evidence", "Proposed Deductions", "Data Sources & Enrichment",
-               "Enrichment Comparison"]
+               "Supporting Documents", "Extracted Evidence", "Proposed Deductions", "Data Sources & Enrichment"]
 
 
 def _cents(value) -> int:
@@ -119,7 +118,7 @@ def test_generations_per_run(tmp_path, generations):
     assert len(generations) == 1  # was 1 (engine) + 0
     generations.clear()
     run_with_comparison(BANK_FILE, AR_FILE, tmp_path / "enriched.xlsx", _inputs(), DEMO / "expected_matches.csv")
-    assert len(generations) == 1  # was 3 (baseline, enriched, comparison)
+    assert len(generations) == 1  # was 3; the baseline is never reported on
 
 
 def test_analysis_does_not_generate_the_report(demo_run, tmp_path, generations):

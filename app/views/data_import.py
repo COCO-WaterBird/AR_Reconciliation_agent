@@ -22,11 +22,14 @@ from app.ui import fmt, layout, services, state
 
 layout.header("Data Import", "Select the data to reconcile, validate it and run the reconciliation engine.")
 
-SOURCES = ["Upload My Files", "Use Synthetic Sample Data", "Use Synthetic Enriched Demo"]
+SOURCES = list(services.DATA_SOURCES)
+if st.session_state.get("data_source") not in SOURCES:  # a value from an earlier version of the app
+    st.session_state["data_source"] = services.DEMO_SOURCE
 source = st.radio("Data source", SOURCES, horizontal=True, key="data_source",
-                  help="Mutually exclusive. The run uses only the source selected here; the synthetic data "
-                       "contains no real customer data.")
-uploading = source == "Upload My Files"
+                  help="Mutually exclusive. The run uses only the source selected here. Demo Data is the complete "
+                       "synthetic pack (bank, ERP AR, customer master, contract and payment schedule, remittance "
+                       "advice, payment emails); it contains no real customer data.")
+uploading = source == services.UPLOAD_SOURCE
 files_state: dict = st.session_state.setdefault("import_files", {})        # role -> (name, bytes, loaded at)
 structured_state: dict = st.session_state.setdefault("import_structured", {})  # kind -> (name, bytes, loaded at)
 
@@ -46,10 +49,8 @@ if uploading:
     structured = dict(structured_state)
 else:
     files = {role: _sample(path) for role, path in REQUIRED.items()}
-    structured = {}
-    if source == "Use Synthetic Enriched Demo":
-        stamp = _stamp(datetime.fromtimestamp(BANK_FILE.stat().st_mtime))
-        structured = {k: (n, d, stamp) for k, (n, d) in services.enriched_demo_files().items()}
+    stamp = _stamp(datetime.fromtimestamp(BANK_FILE.stat().st_mtime))
+    structured = {k: (n, d, stamp) for k, (n, d) in services.enriched_demo_files().items()}
 
 checks = {role: services.check_source(role, name, data) for role, (name, data, _) in files.items()}
 details = {kind: services.structured_detail(kind, name, data) for kind, (name, data, _) in structured.items()}
@@ -145,7 +146,7 @@ for col, role in zip(cards, REQUIRED):
             facts = f"{scope['period'][0]:%b %d} – {scope['period'][1]:%b %d} · {check.records:,} transactions"
         else:
             facts = f"{check.records:,} {'invoices' if role == 'Open AR Details' else 'rows'}"
-        origin = f"loaded at {loaded}" if uploading else "synthetic sample"
+        origin = f"loaded at {loaded}" if uploading else "demo data"
         chip, actions = st.columns([3, 2], vertical_alignment="center")
         chip.markdown(f'<div class="imp-file"><span class="ico">▤</span><div><b>{fmt.esc(name)}</b><div class="muted">'
                       f'{fmt.esc(facts)} · {fmt.esc(origin)}</div></div></div>', unsafe_allow_html=True)
@@ -180,7 +181,7 @@ with st.container(border=True):
     for kind, title, subtitle, detail, count in rows:
         cols = st.columns([3, 1, 1.6, 2, 2.2], vertical_alignment="center")
         origin = (f"{structured[kind or 'Contract Schedule'][0]}" if detail is not None else
-                  ("Not provided" if uploading or source == "Use Synthetic Sample Data" else ""))
+                  ("Not provided" if uploading else ""))
         cols[0].markdown(f'<div class="imp-src"><b>{title}</b><div class="muted">{fmt.esc(subtitle)} · '
                          f'{fmt.esc(origin)}</div></div>', unsafe_allow_html=True)
         if detail is None:
@@ -233,7 +234,7 @@ with st.container(border=True):
     # Payment emails: evidence for review and the AI only (G2) - never counted as a matching source.
     emails, last_sync = services.mailbox_summary()
     gmail_ok, gmail_text = services.gmail_status()
-    demo_mailbox = source == "Use Synthetic Enriched Demo"
+    demo_mailbox = not uploading
     cols = st.columns([3, 1, 1.6, 2, 2.2], vertical_alignment="center")
     when = pd.to_datetime(last_sync).tz_convert(None).strftime("%b %d, %Y %H:%M UTC") if last_sync else ""
     mailbox = "Demo mailbox" if demo_mailbox else ("Gmail (read-only)" if gmail_ok else "Gmail not configured")
@@ -264,8 +265,8 @@ elif not ready:
     message, tone = "Fix the invalid files above to continue.", "bad"
 else:
     parts = [f"{TITLES[r]}: {files[r][0]}" for r in REQUIRED]
-    extra = (f" Plus {len(details)} system data file{'s' if len(details) > 1 else ''}; the run is repeated without "
-             "them for the Enrichment Impact comparison." if details else "")
+    extra = (f" Plus {len(details)} system data file{'s' if len(details) > 1 else ''}, applied before matching."
+             if details else "")
     reviewed = " Remittance rows with issues are excluded." if remittance and remittance.issues else ""
     message, tone = "Ready. " + " · ".join(parts) + "." + extra + reviewed, "ok"
 if state.has_run() and ready:
@@ -283,9 +284,6 @@ if clicked:
                                   {k: v[:2] for k, v in structured.items()} or None)
         status.update(label=result, state="complete" if ok else "error")
     if ok:
-        if structured:
-            state.flash(result + " The baseline and enriched runs are compared below.")
-            st.switch_page("views/enrichment.py")
         state.flash(result + " The executive summary is below.")
         st.switch_page("views/overview.py")
     else:
