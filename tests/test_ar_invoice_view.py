@@ -227,8 +227,6 @@ def test_partial_posting_across_batches_and_no_double_posting(tmp_path):
 # Overall (all runs) vs. Current Run scope
 # ---------------------------------------------------------------------------
 
-import time  # noqa: E402
-
 from ar_reconciliation.reporting.invoices import OVERALL_STATUSES, overall_summary  # noqa: E402
 
 
@@ -245,10 +243,7 @@ def _two_runs(tmp_path):
     files = _files(tmp_path, "two", receipts, ar_rows)
     out1, out2 = tmp_path / "run1.xlsx", tmp_path / "run2.xlsx"
     new_run(*files, out1, ledger, erp)
-    # Ledger run IDs have one-second resolution; two runs of the same batch in
-    # the same second collide (known issue, reported separately).
-    time.sleep(1.1)
-    new_run(*files, out2, ledger, erp)
+    new_run(*files, out2, ledger, erp)              # same batch, may be the same second (unique run IDs)
 
     def view(out):
         return invoice_view(pd.read_excel(out, sheet_name="Reconciled Open AR"),
