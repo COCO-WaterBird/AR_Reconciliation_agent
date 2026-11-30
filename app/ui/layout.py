@@ -16,7 +16,7 @@ def sidebar_context() -> None:
     reviewer = st.session_state.get("reviewer") or "Not set"
     lines = [
         f"<b>Workspace</b><br>Session workspace",
-        f"<b>Current run</b><br>{esc(services.model().run_id) if state.has_run() else 'No run yet'}",
+        f"<b>Current run</b><br>{esc(services.run_label()) if state.has_run() else 'No run yet'}",
         f"<b>Data source</b><br>{esc(run['source']) if run else 'Not selected'}",
         f"<b>Reviewer</b><br>{esc(reviewer)}",
         f"<b>Investigation mode</b><br>{esc(ai_mode)} · LLM {esc(llm_text)}",
@@ -82,7 +82,7 @@ def header(title: str, description: str, show_status: bool = True) -> None:
         scope = model.scope
         meta = {"Batch Period": scope.period_text if scope else "Not available",
                 "AR As-of": scope.ar_as_of_text if scope else "Not verified",
-                "Run ID": model.run_id, "Data Source": st.session_state.run["source"]}
+                "Run ID": services.run_label(), "Data Source": st.session_state.run["source"]}
     c.page_header(title, description, meta)
     state.show_flash()
     if show_status:

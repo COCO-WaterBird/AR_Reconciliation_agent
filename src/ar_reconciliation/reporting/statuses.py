@@ -43,6 +43,8 @@ __all__ = [
     "cents",
     "text",
     "receipt_statuses",
+    "RECEIPT_VIEWS",
+    "receipt_view_masks",
 ]
 
 MATCH_STATUSES = (
@@ -62,6 +64,13 @@ REVIEW_STATUSES = (
     "Not Required",
 )
 POSTING_STATUS = "Not Posted (ERP/GL Not Integrated)"
+
+# The receipt views shown on the Reconciliation page and counted on the
+# Overview.  One definition for both pages: every match-status view is an
+# exact Match Status value (mutually exclusive, so the views add up to all
+# receipts), and "Pending Review" is exactly the Review Status the Overview
+# KPI counts.
+RECEIPT_VIEWS = (*MATCH_STATUSES, "Pending Review")
 
 _SOURCE_RECONCILED = {"reconciled", "matched", "closed"}
 _REVIEW_BANK_STATUSES = {"pending review", "exception"}
@@ -201,3 +210,10 @@ def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
         "Processing Notes", "Resolution ID", "Evidence Source",
     ]
     return pd.DataFrame(rows, columns=columns)
+
+
+def receipt_view_masks(frame: pd.DataFrame) -> dict[str, pd.Series]:
+    """Boolean row mask per :data:`RECEIPT_VIEWS` entry for a frame with Match/Review Status columns."""
+    masks = {status: frame["Match Status"] == status for status in MATCH_STATUSES}
+    masks["Pending Review"] = frame["Review Status"] == "Pending Review"
+    return masks
