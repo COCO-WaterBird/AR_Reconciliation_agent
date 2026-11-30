@@ -16,6 +16,7 @@ path.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
 
@@ -243,9 +244,13 @@ def _status_fill(value: object) -> str | None:
     return None
 
 
-def apply_workbook_formatting(output_file: Path) -> None:
+def apply_workbook_formatting(output_file: Path, sheets: Iterable[str] | None = None) -> None:
     """
     Make the workbook usable as a review sheet rather than a data dump.
+
+    ``sheets`` limits the styling to the sheets just written (the others keep
+    the styling they already have); formula text is neutralized in every
+    sheet regardless.
 
     Each reviewable sheet gets:
 
@@ -284,7 +289,6 @@ def apply_workbook_formatting(output_file: Path) -> None:
         "Approval Records": 2,
         "Audit Trail": 2,
         "Control Breaks": 1,
-        "Enrichment Comparison": 1,
         "Proposed Deductions": 2,
         "Data Sources & Enrichment": 1,
     }
@@ -313,8 +317,9 @@ def apply_workbook_formatting(output_file: Path) -> None:
             pass
 
     try:
+        only = None if sheets is None else set(sheets)
         for sheet_name, freeze_cols in freeze_specs.items():
-            if sheet_name not in workbook.sheetnames:
+            if sheet_name not in workbook.sheetnames or (only is not None and sheet_name not in only):
                 continue
             sheet = workbook[sheet_name]
             if sheet.max_row < 1:

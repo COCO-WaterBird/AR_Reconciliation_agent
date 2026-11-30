@@ -4,10 +4,11 @@ Headless smoke tests of the multipage review UI (app/review_app.py).
 Streamlit is an optional extra (decision E4), so the tests are skipped when it
 is not installed.  They drive the real pages through Streamlit's AppTest:
 
-* the two-input workflow on the synthetic sample data - run, then render
-  every page without an exception;
-* the enriched demo - run with the structured inputs, see the before/after
-  comparison, then approve and apply the authorized deduction (G1) and
+* Data Import offers exactly two sources (Upload My Files, Use Demo Data);
+  Use Demo Data runs once on the complete demo pack (bank, AR and every
+  structured input), then every page renders without an exception;
+* there is no Enrichment Impact page and no baseline / comparison output;
+* on the demo data, approve and apply the authorized deduction (G1) and
   confirm the unauthorized one cannot be approved.
 """
 
@@ -22,7 +23,7 @@ pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 APP = Path(__file__).resolve().parents[1] / "app" / "review_app.py"
-PAGES = ["overview", "enrichment", "data_import", "reconciliation", "workbench", "investigation", "evidence",
+PAGES = ["overview", "data_import", "reconciliation", "workbench", "investigation", "evidence",
          "controls", "reports", "audit", "settings"]
 
 
@@ -44,36 +45,75 @@ def start(monkeypatch, source: str) -> AppTest:
     return at
 
 
-def test_two_input_workflow_renders_every_page(monkeypatch):
-    at = start(monkeypatch, "Use Synthetic Sample Data")
+def test_data_source_offers_upload_and_demo_only(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    at = AppTest.from_file(str(APP), default_timeout=240)
+    at.run()
+    at.switch_page("views/data_import.py").run()
+    assert not at.exception
+    assert list(at.radio(key="data_source").options) == ["Upload My Files", "Use Demo Data"]
+    assert at.radio(key="data_source").value == "Use Demo Data"
+
+
+def test_no_enrichment_impact_page_or_route():
+    source = APP.read_text()
+    assert "Enrichment Impact" not in source and "enrichment.py" not in source
+    assert not (APP.parent / "views" / "enrichment.py").exists()
+    for view in (APP.parent / "views").glob("*.py"):
+        assert "views/enrichment.py" not in view.read_text(), view.name
+
+
+def test_demo_data_runs_once_on_all_inputs_and_renders_every_page(monkeypatch):
+    at = start(monkeypatch, "Use Demo Data")
     workspace = Path(at.session_state["workspace"])
-    sheets = pd.ExcelFile(next(workspace.glob("*.xlsx"))).sheet_names
-    assert "Enrichment Comparison" not in sheets and "Proposed Deductions" not in sheets
+    workbooks = list(workspace.glob("*.xlsx"))
+    assert [p.name for p in workbooks] == ["Reconciliation_Result.xlsx"]  # no baseline run
+    excel = pd.ExcelFile(workbooks[0])
+    assert "Enrichment Comparison" not in excel.sheet_names
+    sources = pd.read_excel(excel, "Data Sources & Enrichment")
+    used = sources.to_string()
+    for kind in ("Customer Master", "Contract Schedule", "Remittance Advice"):
+        assert kind in used, kind
+    assert "Proposed Deductions" in excel.sheet_names
+    assert at.session_state["run"]["source"] == "Demo Data"
+    assert "customer_master.csv" in at.session_state["run"]["structured"]
+    # The demo mailbox is part of the pack; its emails are evidence only (G2).
+    assert not at.session_state["mail_records"].empty
     for page in PAGES:
         at.switch_page(f"views/{page}.py").run()
         assert not at.exception, (page, at.exception)
 
 
-def test_enriched_demo_comparison_and_deduction_review(monkeypatch):
-    at = start(monkeypatch, "Use Synthetic Enriched Demo")
-    at.switch_page("views/enrichment.py").run()
-    assert not at.exception
-    text = " ".join(m.value for m in at.markdown)
-    assert "100.0% (11/11)" in text and "45.5% (5/11)" in text
+def test_demo_data_deduction_review(monkeypatch):
+    at = start(monkeypatch, "Use Demo Data")
 
+    def key(prefix, deduction):
+        return next(b for b in at.button if b.key == f"{prefix}_{deduction}")
+
+    wht, promo = "DED-BTRX-000158-INV-900175", "DED-BTRX-000194-INV-900194"
+    # AR Analyst submits both deductions; an Analyst has no Approve button.
+    for txn, deduction in (("BTRX-000158", wht), ("BTRX-000194", promo)):
+        at.session_state["selected_txn"] = txn
+        at.switch_page("views/investigation.py").run()
+        assert not any(b.key == f"ded_ok_{deduction}" for b in at.button)
+        key("ded_submit", deduction).click().run()
+        assert not at.exception
+
+    # A different Finance Approver authorizes: PROMO stays blocked by the contract.
+    at.session_state["reviewer"] = "F. Approver"
+    at.session_state["role"] = "Finance Approver"
     at.session_state["selected_txn"] = "BTRX-000194"
     at.switch_page("views/investigation.py").run()
-    assert not at.exception
-    assert next(b for b in at.button if b.key == "ded_ok_DED-BTRX-000194-INV-900194").disabled  # Unauthorized
-
+    assert key("ded_ok", promo).disabled  # contract-unauthorized
     at.session_state["selected_txn"] = "BTRX-000158"
     at.switch_page("views/investigation.py").run()
-    next(b for b in at.button if b.key == "ded_ok_DED-BTRX-000158-INV-900175").click().run()
+    at.text_input(key=f"ded_reason_{wht}").set_value("Within contract limit").run()
+    key("ded_ok", wht).click().run()
     assert not at.exception
-    next(b for b in at.button if b.key == "ded_apply_DED-BTRX-000158-INV-900175").click().run()
+    key("ded_apply", wht).click().run()
     assert not at.exception
 
-    result = next(p for p in Path(at.session_state["workspace"]).glob("*.xlsx") if "baseline" not in p.name)
+    result = Path(at.session_state["workspace"]) / "Reconciliation_Result.xlsx"
     deductions = pd.read_excel(result, sheet_name="Proposed Deductions")
     row = deductions.set_index("Deduction ID").loc["DED-BTRX-000158-INV-900175"]
     assert row["Decision"] == "APPROVE" and row["Applied"] == "Yes"

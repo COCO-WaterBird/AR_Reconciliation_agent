@@ -24,6 +24,7 @@
 - [AR Intelligence Review Application](#ar-intelligence-review-application)
 - [Evidence-Enriched Cash Application](#evidence-enriched-cash-application)
 - [Continuous Reconciliation: Ledger, Posting and Mock ERP](#continuous-reconciliation-ledger-posting-and-mock-erp)
+- [Financial Controls: Authorization, Approval History, Re-runs](#financial-controls-authorization-approval-history-re-runs)
 - [Evidence-Based Exception Resolution](#evidence-based-exception-resolution)
 - [Output](#output)
   - [Data Quality Checks](#data-quality-checks)
@@ -167,8 +168,7 @@ streamlit run app/review_app.py
 | Page | Purpose |
 |---|---|
 | Overview | Executive summary: workflow statuses, KPIs, match vs. review status, cash application by currency, exceptions, controls, management attention |
-| Enrichment Impact | Baseline (bank + AR) vs. enriched run: automation rate, matching accuracy, review workload, AI usage, input status, proposed deductions |
-| Data Import | Choose *Upload My Files*, *Use Synthetic Sample Data* or *Use Synthetic Enriched Demo*; optional structured inputs; validate, preview, run once |
+| Data Import | Choose *Upload My Files* or *Use Demo Data* (the complete synthetic pack: bank, ERP AR, customer master, contract and payment schedule, remittance advice, payment emails); optional structured inputs for uploads; validate, preview, run once |
 | Reconciliation | Every receipt with its result; views, search, filters, CSV export, detail panel |
 | Exception Workbench | Prioritized queue with search, filters, sorting, batch investigation and export |
 | Exception Investigation | One receipt: bank transaction vs. candidate invoices, evidence, AI analysis (labeled), rule results, final policy decision, review |
@@ -228,7 +228,7 @@ See [Evidence-Based Exception Resolution](#evidence-based-exception-resolution).
 - Remittance allocations and contract instalments settle receipts the bank memo alone cannot, through the same engine and controls; conflicting or ambiguous evidence always goes to review
 - Deductions stated in a remittance are proposed as Authorized or Unauthorized against the contract and never applied without a reviewer
 - Optional read-only Gmail sync (plus a synthetic local mailbox): incremental, deduplicated, parsed once; email facts feed review and the AI only
-- Measured before/after comparison: automation rate, matching accuracy, review workload and LLM calls
+- One reconciliation run on all available data; the before/after effect of the structured inputs is measured by an offline benchmark (tests and `--compare`), not a product page
 
 See [Evidence-Enriched Cash Application](#evidence-enriched-cash-application).
 
@@ -247,7 +247,7 @@ See [Evidence-Enriched Cash Application](#evidence-enriched-cash-application).
 
 ### AR Intelligence Review Application
 
-- A multipage Streamlit application with 11 pages: Overview, Enrichment Impact, Data Import, Reconciliation, Exception Workbench, Exception Investigation, Evidence Center, Financial Controls, Reports, Audit History and Settings
+- A multipage Streamlit application with 10 pages: Overview, Data Import, Reconciliation, Exception Workbench, Exception Investigation, Evidence Center, Financial Controls, Reports, Audit History and Settings
 - Every figure comes from the backend; the UI adds no financial logic
 
 See [AR Intelligence Review Application](#ar-intelligence-review-application).
@@ -352,7 +352,7 @@ and every exception taxonomy is stated once, with the reason it has that value.
 │   │   ├── policy.py               #   Financial policy decision (FP-01 to FP-10)
 │   │   ├── workflow.py             #   Analyze, record decision, apply
 │   │   └── exception_agent.py      #   The agent, the approval write-back, its CLI
-│   ├── enrichment/                 # Structured inputs: loaders, resolution, demo pack, before/after comparison
+│   ├── enrichment/                 # Structured inputs: loaders, resolution, demo pack, offline benchmark
 │   ├── evidence/                   # Supporting documents: store, parsers, extraction, samples
 │   │   └── mail/                   #   Read-only mailbox sync (local .eml folder, Gmail) and email payment records
 │   ├── reporting/                  # Enterprise report: metrics, aging, exceptions, controls, Excel
@@ -474,7 +474,7 @@ python scripts/show_result.py review      # what the agent recommended
 python scripts/show_result.py ar          # the reconciled AR rows
 ```
 
-Optionally, add the structured inputs and compare against the two-input baseline:
+Optionally, add the structured inputs. `--compare` is an offline engineering benchmark: it also runs a temporary bank + AR-only baseline and prints the before/after metrics; the result workbook is the normal single enriched run:
 
 ```bash
 python scripts/run_reconciliation.py --enriched-demo --compare     # synthetic demo pack
@@ -548,7 +548,7 @@ streamlit run app/review_app.py
 Then, in the browser:
 
 1. In **Settings**, enter your reviewer name.
-2. In **Data Import**, choose *Use Synthetic Sample Data* (or upload your two workbooks) and run the reconciliation.
+2. In **Data Import**, choose *Use Demo Data* (or upload your own files) and run the reconciliation. The run uses every available input once; there is no separate baseline run.
 3. Read the results on the **Overview**.
 4. Investigate from the **Exception Workbench**. Load the sample documents in the **Evidence Center** to see evidence-based resolutions.
 5. Record decisions on the **Exception Investigation** page, apply the approved ones, then check **Financial Controls** and download the package from **Reports**.
@@ -596,16 +596,16 @@ guarded by a test.
 | `tests/test_engine_edge_cases.py` | Synthetic edge cases for the engine: ambiguity, duplicates, malformed input, instalments, the cash control and AR roll-forward. |
 | `tests/test_evidence_documents.py` | Document store, PDF/email/Excel/CSV parsing, fact extraction, fabricated-fact rejection, conflicts, prompt-injection detection, masking. |
 | `tests/test_evidence_resolution.py` | Evidence-based resolution end to end on a synthetic engine run, with the rules backend and a mocked LLM: every scenario, approve/reject/more evidence, apply-once, per-currency controls, audit trail, FAILED diagnostics. |
-| `tests/test_enrichment.py` | Structured inputs: loaders and validation, customer resolution, identical amounts, multi-invoice, partial, authorized and unauthorized deductions, instalments, conflicting and duplicate remittances, missing evidence, deduction decisions, the demo pack against its ground truth, the comparison. |
+| `tests/test_enrichment.py` | Structured inputs: loaders and validation, customer resolution, identical amounts, multi-invoice, partial, authorized and unauthorized deductions, instalments, conflicting and duplicate remittances, missing evidence, deduction decisions, the demo pack against its ground truth, the offline baseline vs. enriched benchmark. |
 | `tests/test_mail_sync.py` | Mailbox sync: incremental fetch, content dedupe, one parse per document, email payment records and conservative linking, a mocked Gmail API. |
 | `tests/test_approval_consistency.py` | End to end: run → analyse → approve → apply → re-run → statuses and amounts agree; repeated apply changes nothing; an approved proposal edited afterwards, or approved on another batch, needs a new approval. |
 | `tests/test_matching_safety.py` | An unusable explicit reference (wrong customer, currency, ineligible, not in the AR, partly valid, already settled, not reconciling) is never replaced by an equal-amount invoice; memo vs. remittance conflicts; a capped combination search never auto-allocates. |
 | `tests/test_scope_and_text_safety.py` | Batch period and unverified AR as-of, scope warnings, CSV formula escaping that keeps numeric and negative amounts, formula text neutralised in diagnostic workbooks. |
-| `tests/test_review_app.py` | Headless AppTest runs of the multipage UI (skipped without Streamlit): the two-input workflow renders every page; the enriched demo shows the comparison, refuses to approve an unauthorized deduction and applies an authorized one with the controls still tying. |
+| `tests/test_review_app.py` | Headless AppTest runs of the multipage UI (skipped without Streamlit): Data Import offers only *Upload My Files* and *Use Demo Data*; Use Demo Data runs once on every structured input (no baseline run, no comparison sheet) and every page renders; no Enrichment Impact route; an unauthorized deduction cannot be approved and an authorized one is applied with the controls still tying. |
 | `tests/test_report_views.py` | The report sheets: order, one match status per receipt, amounts tie to the detail sheets. |
 | `tests/test_enterprise_reporting.py` | Multi-currency handling, FX consolidation rules, status separation, denominators, controls per currency, aging boundaries, KPI accuracy, charts, formats, empty/large datasets, formula-injection guard. |
 
-Last full run: **358 passed**. The two-input run is unchanged by the
+Last full run (2026-11-28, before the Demo Data simplification): **358 passed**. The two-input run is unchanged by the
 enrichment work: `check_regression.py` reports *No regression: all baseline
 metrics match*, and `compare_runs.py` against a snapshot taken before the
 change reports *No business-result differences*. The later rule that an
@@ -936,25 +936,25 @@ ar-evidence sync-mail --source gmail --query "subject:(remittance OR payment) ne
   - The token is written to `gmail_token.json`.
   - Both files are gitignored, and no message is ever modified or sent.
 
-### Measured before / after (synthetic enriched demo)
+### Offline benchmark: before / after (synthetic demo pack)
 
-The same bank and AR files, run with and without the structured inputs, measured with the same definitions (`python scripts/run_reconciliation.py --enriched-demo --compare`):
+This is engineering validation, not a product feature: the review app runs one reconciliation on all available data and does not show this comparison. The same bank and AR files, run with and without the structured inputs, measured with the same definitions (`python scripts/run_reconciliation.py --enriched-demo --compare`; the labeled-accuracy and exact-allocation rows are asserted in `tests/test_enrichment.py`):
 
 | Metric | Baseline (Bank + AR) | Enriched |
 |---|---|---|
-| Automation rate | 67.5% | **70.5%** |
+| Automatic match rate | 67.5% | **70.5%** |
 | Receipts matched automatically | 135 | **141** |
-| Review workload (Pending Review) | 98 | **97** |
-| Receipts needing AI investigation | 65 | **59** |
-| LLM calls in the run (deterministic backend) | 0 | 0 |
-| Matching accuracy: labeled outcome agreement | 45.5% (5/11) | **100.0% (11/11)** |
-| Matching accuracy: correct automatic matches | N/A (0/0) | **100.0% (6/6)** |
+| Manual review count (Pending Review) | 98 | **97** |
+| Manual review reduction | | **1** |
+| Receipts requiring investigation | 65 | **59** |
+| Labeled scenario accuracy (11 labeled receipts) | 45.5% (5/11) | **100.0% (11/11)** |
+| Labeled automatic matches with exact allocations | 0/0 | **6/6** |
 | Cash applied to AR (USD) | 550,040.05 | **580,738.80** |
 | Cash applied to AR (CAD / EUR) | 151,650.00 / 0.00 | 151,650.00 / 0.00 |
 | Deductions proposed (Authorized / Unauthorized) | 0 / 0 | 1 / 1 |
 | Financial controls | Passed | Passed |
 
-Accuracy is measured against `data/sample/enriched/expected_matches.csv`, the 11 labeled scenario receipts. That is small synthetic coverage, not a production estimate.
+Re-verified on 2026-11-29: every row above matches a fresh `--compare` run. Accuracy is measured against `data/sample/enriched/expected_matches.csv`, the 11 labeled scenario receipts. That is small synthetic coverage, not a production estimate.
 
 With AI-assisted investigation on, each receipt that needs investigation is one LLM call, so six fewer receipts means six fewer calls per run.
 
@@ -975,9 +975,7 @@ Review workload falls by only one receipt. The authorized and unauthorized deduc
 | Customer resolved by alias, no amount tie | BTRX-000188 | Review |
 | Duplicate remittance export / duplicate email | RA-1008, mailbox copy | Ignored; never applied twice |
 
-![Data Import with the enriched demo](docs/images/ui/after_20_enriched_import.png)
-
-![Enrichment Impact: baseline vs. enriched](docs/images/ui/after_21_enrichment_impact.png)
+![Data Import with the demo data](docs/images/ui/after_20_enriched_import.png)
 
 ![Structured evidence and a proposed deduction on the Investigation page](docs/images/ui/after_23_investigation_deduction.png)
 
@@ -1067,6 +1065,47 @@ python scripts/run_reconciliation.py --ledger data/ledger/ar_ledger.db --output 
 
 The UI workspace (`data/workspace`) is a single-user store.
 
+## Financial Controls: Authorization, Approval History, Re-runs
+
+**Three separate controls.** These apply to every non-cash adjustment (an early-payment discount or a customer deduction):
+
+| Control | Question | Where |
+|---|---|---|
+| Contract eligibility | May this adjustment exist at all? | Contract terms, financial policy FP-01..FP-10, deduction authorization |
+| Financial authorization | Has the company authorised it? | An **AR Analyst** submits it (`SUBMIT`); a **different Finance Approver** approves it, with a reason (maker-checker) |
+| Application | Apply only what passed both | The engine applies the cash part on its own; an unauthorised non-cash part is never applied, and its balance stays open |
+
+The roles are a **simulated demo control**: the name and role are self-declared in Settings, not authenticated. The checks run in the service layer (`agent/authorization.py`, `workflow.record_decision`, `deductions.record_deduction_decision`), not only in the UI. This is not SSO, IAM or SOX compliance.
+
+**Approval history (append-only).** Every decision is written to *Approval Records* as an event the moment it is saved: MORE_EVIDENCE, REJECT, SUBMIT, APPROVE. Each event records:
+
+- reviewer, role and reason;
+- proposal fingerprint and proposed cash / non-cash amounts;
+- batch and result version.
+
+The review sheet holds only the current decision. A changed proposal voids the old approval. An applied result cannot be re-decided; a correction would need a controlled reversal, which this application does not perform. The history lives in the result workbook: nothing in the app edits it, but a workbook is not a tamper-proof store.
+
+**Explicit execution scope.**
+
+- *Apply Current Decision* (detail page) acts on the receipt on screen only.
+- *Apply All Approved Decisions* (Exception Workbench) first shows its scope: items, receipts, and cash and non-cash amounts per currency. It then applies exactly those items.
+- A rejection has no financial effect and is recorded once.
+
+**Re-runs.**
+
+- *Batch ID* identifies the input snapshot; *Result Version* counts each run of it.
+- A re-run of the same batch archives the previous workbook under `versions/` and carries forward the applications already in force, each with a stable *Application ID*.
+- Balances, statuses and the audit trail therefore agree, and nothing is applied twice.
+- An application whose proposal changed is listed as *not carried forward* for re-review.
+- With the business ledger (the review app), a re-run does not carry applications forward: the ledger already
+  reserves them, so the receipt shows as *Previously Reconciled* and its cash is never allocated twice.
+
+**Reporting.**
+
+- Amounts are never totalled across currencies; the Summary shows each currency on its own lines.
+- The Excel Summary counts (open exceptions, pending review, approved pending application, open deductions) use the report model's definitions, so they match the Dashboard and the Exception Workbench.
+- *Labeled scenario accuracy* covers only the labeled receipts. It counts an automatic match as correct only when every invoice, currency and allocation amount agrees.
+
 ---
 
 ## Evidence-Based Exception Resolution
@@ -1113,11 +1152,23 @@ files.
 ### `Open_AR_Detail_Reconciled_Result.xlsx`
 
 The workbook is an enterprise reporting package for the CFO, the AR manager,
-the controller and the auditor. Its report sheets are rebuilt from the
-system-of-record sheets every time the workbook is written, so they always
-agree with the data. **Amounts are never added across currencies**: every
+the controller and the auditor. Its report sheets are a view rebuilt from
+the system-of-record sheets, so they always agree with the data. **Amounts are never added across currencies**: every
 amount is shown with its ISO currency code, and a consolidated total appears
 only when an FX-rate file (rate, date, source) is supplied.
+
+**When the report sheets are generated.** Every operation (decision,
+deduction, application, AI analysis) saves its business sheets — review,
+Approval Records, Audit Trail, deductions, balances — immediately and
+atomically. The nine report sheets are generated on demand: at the end of each
+reconciliation run, at the end of each CLI command, and when **Generate Excel
+Package** is clicked on the Reports page. Between a business write and the next
+generation the report sheets are removed and a red **Report Status** sheet
+(first tab) says the report is out of date, so an outdated report is never
+presented as current. The UI reads the business sheets directly and is always
+current. Generation works on a copy and replaces the workbook only if no
+business write happened meanwhile; on failure the workbook is unchanged.
+Archived versions (`versions/`) are made current before they are archived.
 
 | Level | Sheet | Purpose |
 |---|---|---|
@@ -1262,8 +1313,8 @@ same shape.
   diagnostics on a break
 - Evidence-enriched cash application: Customer Master, Contract and Payment
   Schedule and Remittance Advice applied before matching; proposed deductions
-  with reviewer decisions; read-only Gmail and local mailbox sync; a measured
-  before/after comparison
+  with reviewer decisions; read-only Gmail and local mailbox sync; an offline
+  before/after benchmark
 - Enterprise Excel reporting package (Executive Dashboard, per-currency figures,
   metric definitions, AR aging, control matrix)
 - Deterministic financial policy decision, enforced at approval

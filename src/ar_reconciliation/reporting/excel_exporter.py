@@ -61,7 +61,7 @@ REPORT_SHEETS: dict[str, int] = {
 SYSTEM_SHEETS: dict[str, int] = {
     "Reconciled Open AR": 2,
     "AI Exception Review": 3, "Approval Records": 3, "Audit Trail": 3, "Data Quality Checks": 3,
-    "Proposed Deductions": 3, "Data Sources & Enrichment": 4, "Enrichment Comparison": 1,
+    "Proposed Deductions": 3, "Data Sources & Enrichment": 4,
     "Processed Bank Receipts": 4, "Unmatched Bank Receipts": 4, "Supporting Documents": 4,
     "Extracted Evidence": 4, "AI Exception Log": 4, "Summary": 4,
 }
@@ -69,7 +69,7 @@ SYSTEM_SHEETS: dict[str, int] = {
 LEGACY_VIEW_SHEETS = ("Matched", "Unmatched", "AI Suggested", "Evidence")
 
 _ORDER = [
-    DASHBOARD, "Enrichment Comparison", AGING,
+    DASHBOARD, AGING,
     EXCEPTIONS, QUEUE, CASH, "Reconciled Open AR",
     CONTROLS, "AI Exception Review", "Proposed Deductions", EVIDENCE, "Approval Records", "Audit Trail",
     "Data Quality Checks", "Data Sources & Enrichment",
@@ -585,7 +585,9 @@ def write_enterprise_report(path: Path, config: ReportingConfig | None = None,
     if "Processed Bank Receipts" not in names:
         excel.close()
         return None  # not a result workbook (e.g. a FAILED diagnostic file)
-    skip = set(REPORT_SHEETS) | set(LEGACY_VIEW_SHEETS)
+    # "Report Status" is the out-of-date marker (io/report_state.py); the
+    # report built here is current, so the marker goes with the old views.
+    skip = set(REPORT_SHEETS) | set(LEGACY_VIEW_SHEETS) | {"Report Status"}
     sheets = {name: pd.read_excel(excel, name) for name in names if name not in skip}
     excel.close()
     model = build_report_model(sheets, config, generated_at)

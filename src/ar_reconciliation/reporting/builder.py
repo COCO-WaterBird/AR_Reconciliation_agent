@@ -30,7 +30,7 @@ from ar_reconciliation.reporting.exceptions import (
 from ar_reconciliation.reporting.metrics import RunMetrics, compute_metrics
 from ar_reconciliation.reporting.statuses import POSTING_STATUS, cents, receipt_statuses, text
 
-__all__ = ["ReportModel", "build_report_model", "resolve_as_of"]
+__all__ = ["ReportModel", "build_report_model", "resolve_as_of", "summary_counts", "SUMMARY_COUNT_METRICS"]
 
 
 @dataclass
@@ -210,7 +210,7 @@ def build_report_model(sheets: dict[str, pd.DataFrame], config: ReportingConfig 
     from ar_reconciliation.core.approvals import batch_id_from_summary
 
     batch = batch_id_from_summary(summary)
-    statuses = (receipt_statuses(bank, review, batch) if not bank.empty
+    statuses = (receipt_statuses(bank, review, batch, sheets.get("Proposed Deductions")) if not bank.empty
                 else receipt_statuses(pd.DataFrame(columns=["Bank Transaction ID"])))
     applications = _summary_value(summary, "Matched AR invoice rows")
     metrics = compute_metrics(statuses, ar, config, int(applications) if applications not in (None, "") and not pd.isna(applications) else None)
@@ -289,3 +289,31 @@ def build_report_model(sheets: dict[str, pd.DataFrame], config: ReportingConfig 
     model.metadata.append(("Config: customer_risk", ", ".join(f"{k}={v}" for k, v in rules.items() if not k.startswith("_"))))
     model.metadata.append(("Config: aging buckets", "; ".join(b["label"] for b in config.aging_buckets)))
     return model
+
+
+#: Summary-sheet counts that use the report model's definitions, so the Excel
+#: Summary, the Dashboard and the Exception Workbench always agree.
+SUMMARY_COUNT_METRICS = (
+    "Total receipts",
+    "Automatically matched receipts",
+    "Open exceptions (Workbench / Action & Review Queue)",
+    "Receipts pending review",
+    "Approved - pending application",
+    "Open deductions (awaiting decision)",
+)
+
+
+def summary_counts(model: "ReportModel", deductions: pd.DataFrame | None = None) -> list[list[Any]]:
+    counts = model.metrics.review_counts
+    open_deductions = 0
+    if deductions is not None and not deductions.empty and "Decision" in deductions.columns:
+        open_deductions = int((deductions["Decision"].astype(object).fillna("").astype(str).str.strip() == "").sum())
+    values = (
+        model.metrics.total_receipts,
+        model.metrics.auto_matched,
+        len(model.queue),
+        model.metrics.pending_review,
+        int(counts.get("Approved - Not Yet Applied", 0)),
+        open_deductions,
+    )
+    return [[metric, value] for metric, value in zip(SUMMARY_COUNT_METRICS, values)]

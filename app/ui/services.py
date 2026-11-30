@@ -103,7 +103,9 @@ def check_source(role: str, name: str, data: bytes) -> FileCheck:
     return check
 
 
-SAMPLE_SOURCES = {"Use Synthetic Sample Data", "Use Synthetic Enriched Demo"}
+#: The two data sources offered in Data Import.
+UPLOAD_SOURCE, DEMO_SOURCE = "Upload My Files", "Use Demo Data"
+DATA_SOURCES = (UPLOAD_SOURCE, DEMO_SOURCE)
 STRUCTURED_KINDS = ("Customer Master", "Contract Schedule", "Remittance Advice", "Payment Settlement")
 _STRUCTURED_KEYWORD = {"Customer Master": "customer_master", "Contract Schedule": "contracts",
                        "Remittance Advice": "remittances", "Payment Settlement": "settlements"}
@@ -210,38 +212,33 @@ def run(bank: tuple[str, bytes] | None, ar: tuple[str, bytes] | None, source: st
         return False, "A reconciliation is already running."
     st.session_state.busy = True
     try:
-        if source in SAMPLE_SOURCES:
+        demo = source == DEMO_SOURCE
+        if demo:
             bank_path, ar_path = BANK_FILE, AR_FILE
+            structured = enriched_demo_files()
         else:
             bank_path = state.workspace() / "bank_upload.xlsx"
             ar_path = state.workspace() / "ar_upload.xlsx"
             bank_path.write_bytes(bank[1])
             ar_path.write_bytes(ar[1])
-        if source == "Use Synthetic Enriched Demo":
-            structured = enriched_demo_files()
-        expected = None
+        inputs = None
         if structured:
             from ar_reconciliation.enrichment import load_inputs
-            from ar_reconciliation.enrichment.comparison import run_with_comparison
 
             inputs = load_inputs(**{_STRUCTURED_KEYWORD[k]: v[1] for k, v in structured.items()},
                                  labels={k: v[0] for k, v in structured.items()})
-            if source == "Use Synthetic Enriched Demo":
-                from ar_reconciliation.config import SAMPLE_DIR
+        # One run on every validated input: the structured data is applied
+        # before matching; there is no separate bank + AR-only run.  The run
+        # goes through the business ledger, so what earlier runs allocated is
+        # reserved and only the remainder is matched.
+        from ar_reconciliation.services.lifecycle import new_run
 
-                expected = SAMPLE_DIR / "enriched" / "expected_matches.csv"
-            result, _ = run_with_comparison(bank_path, ar_path, state.result_path(), inputs, expected,
-                                            ledger=ledger(), erp=erp())
-        else:
-            from ar_reconciliation.services.lifecycle import new_run
-
-            result = new_run(bank_path, ar_path, state.result_path(), ledger(), erp())
-        label = {"Use Synthetic Sample Data": "Synthetic Sample Data",
-                 "Use Synthetic Enriched Demo": "Synthetic Enriched Demo"}.get(source, "Uploaded Files")
+        result = new_run(bank_path, ar_path, state.result_path(), ledger(), erp(), inputs)
         info = {
-            "source": label + (" + structured inputs" if structured and source == "Upload My Files" else ""),
-            "bank_file": BANK_FILE.name if source in SAMPLE_SOURCES else bank[0],
-            "ar_file": AR_FILE.name if source in SAMPLE_SOURCES else ar[0],
+            "source": "Demo Data" if demo else
+                      "Uploaded Files" + (" + structured inputs" if structured else ""),
+            "bank_file": BANK_FILE.name if demo else bank[0],
+            "ar_file": AR_FILE.name if demo else ar[0],
             "structured": ", ".join(f"{k}: {v[0]}" for k, v in (structured or {}).items()) or "None",
             "ran_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             "controls_balanced": result.controls.balanced if result.controls else None,
@@ -255,7 +252,10 @@ def run(bank: tuple[str, bytes] | None, ar: tuple[str, bytes] | None, source: st
         st.session_state.selected_txn = None
         st.session_state.run_history = st.session_state.run_history + [info]
         state.save_run(info)
-        return True, "Reconciliation completed."
+        if demo:  # the demo pack includes a synthetic mailbox; syncing is incremental and idempotent
+            sync_mail("local")
+        mail = link_mail_after_run(structured)
+        return True, "Reconciliation completed." + (f" {mail}" if mail else "")
     except ValueError as exc:
         message = str(exc)
         if "missing required columns" in message:
@@ -283,8 +283,7 @@ def _sheets(path: str, mtime: float) -> dict[str, pd.DataFrame]:
     excel = pd.ExcelFile(path)
     names = ["Processed Bank Receipts", "Reconciled Open AR", "Unmatched Bank Receipts", "AI Exception Review",
              "AI Exception Log", "Approval Records", "Audit Trail", "Data Quality Checks", "Summary",
-             "Supporting Documents", "Extracted Evidence", "Proposed Deductions", "Data Sources & Enrichment",
-             "Enrichment Comparison"]
+             "Supporting Documents", "Extracted Evidence", "Proposed Deductions", "Data Sources & Enrichment"]
     return {n: pd.read_excel(excel, n) for n in names if n in excel.sheet_names}
 
 
@@ -314,6 +313,41 @@ def run_label() -> str:
     ledger_run = str(run.get("ledger_run_id") or "")
     fingerprint = model().run_id
     return f"{ledger_run} (data {fingerprint})" if ledger_run else fingerprint
+
+
+# ---------------------------------------------------------------------------
+# Excel package: report sheets are generated on demand, not on every write
+# ---------------------------------------------------------------------------
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _report_current(path: str, mtime: float) -> bool:
+    from ar_reconciliation.io.report_state import report_is_current
+
+    return report_is_current(Path(path))
+
+
+def report_current() -> bool:
+    """True when the workbook's report sheets were generated after its last data change."""
+    path = state.result_path()
+    return path.exists() and _report_current(str(path), _mtime())
+
+
+def prepare_report() -> tuple[bool, str]:
+    """Generate the report sheets from the current data (atomic; the data is never touched)."""
+    if st.session_state.get("busy"):
+        return False, "Another operation is running. Try again when it finishes."
+    from ar_reconciliation.io.report_state import ReportConflictError, ensure_report
+
+    st.session_state.busy = True
+    try:
+        ensure_report(state.result_path())
+        return True, "Excel package generated from the latest data."
+    except ReportConflictError as exc:
+        return False, str(exc)
+    except Exception as exc:  # the workbook is left as it was, still marked out of date
+        return False, f"The Excel package could not be generated ({type(exc).__name__}); the data is unchanged."
+    finally:
+        st.session_state.busy = False
 
 
 def store() -> DocumentStore:
@@ -457,34 +491,50 @@ def analyze(transaction_ids: list[str] | None = None) -> tuple[bool, str]:
 def decide(txn: str, decision: str, notes: str) -> tuple[bool, str]:
     reviewer = normalize_text(st.session_state.get("reviewer"))
     if not reviewer:
-        return False, "Enter your name as reviewer in Settings before recording a decision."
+        return False, "Enter your name and role in Settings before recording a decision."
     if decision == "APPROVE" and not detail(txn).policy.execution_allowed:
         return False, "Approval is not available: the financial policy does not allow this proposal."
     try:
-        record_decision(state.result_path(), txn, decision, reviewer, notes)
-        return True, "Review decision saved."
+        # The role is checked again in the service layer (maker-checker).
+        record_decision(state.result_path(), txn, decision, reviewer, notes, role=st.session_state.get("role", "AR Analyst"))
+        return True, "Decision saved and added to the approval history."
     except ValueError as exc:
         return False, str(exc)
 
 
-def apply_approved() -> tuple[bool, str, Any]:
+def apply_approved(scope: list[str] | None = None) -> tuple[bool, str, Any]:
+    """
+    Apply approved decisions for exactly ``scope`` (Bank Transaction IDs).
+
+    The detail page passes the one receipt on screen; the batch action passes
+    the IDs it previewed.  ``None`` is not used by the UI.
+    """
     if st.session_state.get("busy"):
         return False, "Another operation is running.", None
+    if scope is not None and not scope:
+        return False, "Nothing in scope to apply.", None
     st.session_state.busy = True
     try:
         outcome = apply_decisions(state.result_path(), evidence_dir=state.evidence_dir(),
-                                  reviewer=st.session_state.get("reviewer", ""), ledger=ledger())
+                                  reviewer=st.session_state.get("reviewer", ""), scope=scope,
+                                  ledger=ledger())
         if outcome.failed_path is not None:
             return False, "A financial control did not balance. Nothing was applied.", outcome
         if outcome.ledger_error:
             return False, f"The business ledger refused the application; nothing was written. {outcome.ledger_error}", outcome
-        return True, (f"{outcome.applied_count} approved resolutions applied; "
+        return True, (f"{outcome.applied_count} receipt(s) applied in scope ({len(scope or [])} targeted); "
                       f"{outcome.rejected_count} rejected by validation; "
                       f"{outcome.ledger_items} allocation(s) confirmed in the ledger."), outcome
     except Exception:
         return False, "The approved resolutions could not be applied.", None
     finally:
         st.session_state.busy = False
+
+
+def apply_preview() -> pd.DataFrame:
+    from ar_reconciliation.agent.workflow import approved_preview
+
+    return approved_preview(state.result_path())
 
 
 def add_documents(files: list[tuple[str, bytes]], txns: list[str]) -> list[tuple[str, str, str]]:
@@ -540,10 +590,11 @@ def decide_deduction(deduction_id: str, decision: str, notes: str = "") -> tuple
 
     reviewer = normalize_text(st.session_state.get("reviewer"))
     if not reviewer:
-        return False, "Enter your name as reviewer in Settings before recording a decision."
+        return False, "Enter your name and role in Settings before recording a decision."
     try:
-        record_deduction_decision(state.result_path(), deduction_id, decision, reviewer, notes)
-        return True, "Deduction decision saved. Apply approved resolutions to post it."
+        record_deduction_decision(state.result_path(), deduction_id, decision, reviewer, notes,
+                                  role=st.session_state.get("role", "AR Analyst"))
+        return True, "Decision saved and added to the approval history."
     except ValueError as exc:
         return False, str(exc)
 
@@ -820,3 +871,36 @@ def save_rules_config(rules: dict[str, Any]) -> tuple[bool, str]:
         return True, f"Saved as version {saved['version']}. New runs use it; past runs keep the version they used."
     except ValueError as exc:
         return False, str(exc)
+
+
+def link_mail_after_run(structured: dict[str, tuple[str, bytes]] | None = None) -> str:
+    """
+    Associate payment emails already synced (possibly before this run) with the
+    new run's receipts - no second sync.  Uses the existing, idempotent linking
+    (exact payment reference, or a unique customer + amount + date).
+    """
+    from ar_reconciliation.evidence.mail import email_payment_records, link_email_records
+
+    doc_store = store()
+    emails = [d for d in doc_store.documents() if d.kind == "email"]
+    if not emails:
+        return ""
+    customers = None
+    try:
+        from ar_reconciliation.config import SAMPLE_DIR
+        from ar_reconciliation.enrichment import load_inputs
+
+        if structured and "Customer Master" in structured:
+            customers = load_inputs(customer_master=structured["Customer Master"][1]).customers
+        elif (SAMPLE_DIR / "enriched" / "customer_master.csv").exists() and \
+                st.session_state.get("data_source") == DEMO_SOURCE:
+            customers = load_inputs(customer_master=SAMPLE_DIR / "enriched" / "customer_master.csv").customers
+        records = email_payment_records(doc_store, customers)
+        records = link_email_records(doc_store, records, sheets()["Processed Bank Receipts"])
+    except Exception:
+        return "Payment emails could not be linked automatically; see the Evidence Center."
+    st.session_state.mail_records = records
+    linked = int((records["Linked Receipt"].astype(str).str.strip() != "").sum()) if not records.empty else 0
+    failed = sum(1 for d in emails if extract_document(doc_store, d.doc_id).status not in {"Parsed", "parsed"})
+    return (f"Payment emails: {linked} linked, {len(records) - linked} not linked, {failed} parsing failure(s) "
+            "(no second sync needed).")

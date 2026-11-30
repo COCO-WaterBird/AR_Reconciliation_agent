@@ -210,8 +210,9 @@ REVIEW_REVIEWER_COL = "Reviewer"
 REVIEW_DECISION_TS_COL = "Decision Timestamp"
 
 #: The decisions a reviewer may enter in the Approval column.
+#: SUBMIT: an AR Analyst submits a non-cash adjustment for independent authorization.
 #: DEFER keeps the receipt unapplied on account (no allocation) until new evidence arrives.
-REVIEW_DECISIONS = ("APPROVE", "REJECT", "MORE_EVIDENCE", "DEFER")
+REVIEW_DECISIONS = ("APPROVE", "REJECT", "MORE_EVIDENCE", "SUBMIT", "DEFER")
 
 # ===== Evidence-based resolution columns on the output sheets =====
 #: The part of the applied cash that came from an approved AI resolution, so

@@ -239,7 +239,7 @@ python -m pip install -r requirements.txt -r requirements-ui.txt
 streamlit run app/review_app.py
 ```
 
-Tick *Use the synthetic sample data*, run, pick a receipt (for example
+In **Data Import** choose *Use Demo Data*, run, pick a receipt (for example
 `BTRX-000155`), *Load the synthetic sample documents*, *Analyse*, enter a
 reviewer name, approve, *Apply*, download the report.
 

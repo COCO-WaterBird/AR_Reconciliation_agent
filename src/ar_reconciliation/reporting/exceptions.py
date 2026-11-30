@@ -103,7 +103,8 @@ def exception_records(statuses: pd.DataFrame, review: pd.DataFrame, unmatched: p
     rows = []
     for _, s in statuses.iterrows():
         needs = s["Match Status"] in {"Unmatched", "Partially Matched", "Refund / Reversal"} or s["Review Status"] in {
-            "Pending Review", "Approved - Not Yet Applied", "Rejected", "More Evidence Requested"
+            "Pending Review", "Approved - Not Yet Applied", "Rejected", "More Evidence Requested",
+            "Submitted - Pending Authorization", "Deduction Rejected - Dispute / Collection",
         }
         settled_by_ai = s["Review Status"] == "Approved"
         if not needs and not settled_by_ai:
@@ -127,6 +128,10 @@ def exception_records(statuses: pd.DataFrame, review: pd.DataFrame, unmatched: p
         docs = text(review_row.get("Supporting Documents")) if review_row is not None else ""
         decision = text(review_row.get("Approval")) if review_row is not None else ""
         recommended = text(review_row.get("Recommended Action")) if review_row is not None else ""
+        if s["Review Status"] == "Deduction Rejected - Dispute / Collection":
+            recommended = "Dispute / collection follow-up: the customer's deduction was rejected and the invoice balance is still open"
+        elif s["Review Status"] == "Submitted - Pending Authorization":
+            recommended = "Finance Approver to authorize or reject the submitted non-cash adjustment"
         if not recommended:
             if s["Match Status"] in {"Fully Matched", "Partially Matched"}:
                 recommended = f"Confirm the engine's match ({s['Match Method'] or 'see Cash Application Results'})"

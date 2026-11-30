@@ -169,6 +169,7 @@ def apply_approved_recommendations(
     records: list[dict[str, Any]] | None = None,
     audit: list[dict[str, Any]] | None = None,
     batch: str | None = None,
+    cash_only: set[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, list[dict[str, Any]]]:
     """
     Apply the recommendations a human approved in the review sheet.
@@ -246,22 +247,10 @@ def apply_approved_recommendations(
             "Processed At": _now_iso(),
         })
 
-    for index, row in review_df.loc[decisions.isin({"REJECT", "MORE_EVIDENCE", "DEFER"})].iterrows():
-        # These decisions change nothing, so they are not part of the apply
-        # log; they are kept as approval records.
-        if decisions[index] == "DEFER":
-            approval_record(row, "DEFER", "Kept unapplied",
-                            "Deferred by the reviewer; the cash stays unapplied on account until new evidence arrives.")
-        elif decisions[index] == "REJECT":
-            detail = "Rejected by the reviewer; nothing was applied and the receipt stays in review."
-            approval_record(row, "REJECT", "Not applied", detail)
-        else:
-            detail = (
-                "The reviewer requested more evidence; nothing was applied and the receipt "
-                "stays in review."
-            )
-            approval_record(row, "MORE_EVIDENCE", "More evidence requested", detail)
-
+    # REJECT, MORE_EVIDENCE, SUBMIT and DEFER change nothing financially.  They
+    # are recorded once, as decision events, when the reviewer saves them
+    # (workflow.record_decision) - applying never records them again.  DEFER
+    # keeps the cash unapplied on account until new evidence arrives.
     approved = review_df.loc[decisions == "APPROVE"]
 
     if approved.empty:
@@ -298,6 +287,14 @@ def apply_approved_recommendations(
             record(txn_id, "Rejected", f"Approval no longer valid: {reason}")
             approval_record(row, "APPROVE", "Re-approval required", reason)
             continue
+        cash_only_note = ""
+        if cash_only and txn_key in cash_only and normalize_text(row.get(REVIEW_ADJUSTMENTS_COL, "")):
+            # The non-cash part is not independently authorized (maker-checker):
+            # apply the supported cash only; the adjustment stays open.
+            row = row.copy()
+            row[REVIEW_ADJUSTMENTS_COL] = ""
+            cash_only_note = (" Non-cash adjustment not applied: it is not independently authorized by a Finance "
+                              "Approver; only the cash part was applied and the balance stays open.")
 
         if normalize_text(row.get(REVIEW_ALLOCATIONS_COL, "")):
             log_start = len(log)
@@ -306,6 +303,8 @@ def apply_approved_recommendations(
                 evidence_store, record, audit, reviewer,
             )
             entries = log[log_start:]
+            if cash_only_note and entries and entries[-1]["Outcome"] == "Applied":
+                entries[-1]["Detail"] += cash_only_note
             outcome = entries[-1]["Outcome"] if entries else "Rejected"
             approval_record(
                 row, "APPROVE",
@@ -1195,22 +1194,16 @@ def write_review_sheet(
     review_df: pd.DataFrame,
     log_df: pd.DataFrame,
 ) -> None:
-    """Write the review and log sheets into the result workbook."""
-    with pd.ExcelWriter(result_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
-        review_df.to_excel(writer, index=False, sheet_name=REVIEW_SHEET)
-        log_df.to_excel(writer, index=False, sheet_name=REVIEW_LOG_SHEET)
+    """
+    Write the review and log sheets into the result workbook.
 
-    # The reviewer works through this sheet, so it needs the same header
-    # freeze, auto-filter and column widths as the engine's own sheets.
-    # The formatting helper lives in the io module; it is imported here
-    # rather than duplicated, so both writers stay in step.
-    try:
-        from ar_reconciliation.io.report_views import refresh_report_views
-        from ar_reconciliation.io.workbook import apply_workbook_formatting
-    except ImportError:  # pragma: no cover - only when imported standalone
-        return
-    apply_workbook_formatting(result_path)
-    refresh_report_views(result_path)
+    Same atomic writer as the review workflow: the sheets are saved at once
+    (and styled for the reviewer); the report sheets are marked out of date
+    and regenerated on demand (``io/report_state.py``).
+    """
+    from ar_reconciliation.agent.workflow import _write_sheets
+
+    _write_sheets(Path(result_path), {REVIEW_SHEET: review_df, REVIEW_LOG_SHEET: log_df})
 
 
 def refresh_summary(
@@ -1226,13 +1219,8 @@ def refresh_summary(
     """
     from ar_reconciliation.services.controls import summary_rows
 
-    m = cents_to_money
-    updates: dict[str, Any] = {
-        "Reconciled AR applied amount": m(controls.ar_applied_cents),
-        "Reconciled bank applied amount": m(controls.applied_cents),
-        "Reconciled control difference": m(controls.applied_difference_cents),
-    }
-    updates.update({metric: value for metric, value in summary_rows(controls)})
+    # Per-currency control lines only (no amount is totalled across currencies).
+    updates: dict[str, Any] = {metric: value for metric, value in summary_rows(controls)}
 
     summary = summary_df.copy()
     summary["Value"] = summary["Value"].astype(object)
@@ -1435,6 +1423,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "\nNo change was made to AR. Review the sheet, set Approval = APPROVE on the rows "
             "you accept, then re-run with --apply-approved."
         )
+        _report_current(args.result)
         return 0
 
     # --- Apply the human decisions ---
@@ -1458,10 +1447,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             "The result workbook was NOT updated.\n  " + controls.describe_breaks()
             + f"\n  Diagnostics: {outcome.failed_path.name}"
         )
+        _report_current(args.result)
         return 1
 
     print(f"\nUpdated {args.result.name} with the approved applications.")
+    _report_current(args.result)
     return 0
+
+
+def _report_current(result_path: Path) -> None:
+    """CLI commands leave the workbook with current report sheets (opened directly in Excel)."""
+    from ar_reconciliation.io.report_state import ensure_report
+
+    if ensure_report(Path(result_path)):
+        print(f"Report sheets regenerated in {Path(result_path).name}.")
 
 
 if __name__ == "__main__":

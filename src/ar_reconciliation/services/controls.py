@@ -307,38 +307,40 @@ def compute_output_controls(ar_df: pd.DataFrame, bank_df: pd.DataFrame) -> Contr
 
 
 def summary_rows(controls: ControlResult) -> list[list[object]]:
-    """The control lines shown on the Summary sheet, as [metric, value] pairs."""
+    """
+    The control lines shown on the Summary sheet, as [metric, value] pairs.
+
+    Amounts are shown per currency only: there is no FX rate, rate date or
+    reporting currency, so an all-currency amount total would be meaningless
+    (e.g. USD 1,300 + CAD 1,300 is not 2,600 of anything).  Counts may be
+    combined.
+    """
     m = cents_to_money
     rows: list[list[object]] = [
         ["Run Status", controls.run_status],
-        ["CASH CONTROL", ""],
-        ["Total bank receipts (gross)", m(controls.receipts_gross_cents)],
-        ["  Applied to AR", m(controls.applied_cents)],
-        ["  Unapplied cash (overpayments on account)", m(controls.unapplied_cents)],
-        ["  Fee / rounding adjustments", m(controls.adjustment_cents)],
-        ["  Held for review (not applied)", m(controls.held_cents)],
-        ["  Already reconciled in source (skipped)", m(controls.skipped_cents)],
-        ["Cash control difference", m(controls.cash_difference_cents)],
         ["Receipts with unreadable amounts (excluded)", controls.unreadable_receipts],
-        ["AR ROLL-FORWARD", ""],
-        ["Open AR before this run", m(controls.ar_opening_cents)],
-        ["  Less: applied in this run", m(controls.ar_applied_cents)],
-        ["  Less: approved non-cash adjustments", m(controls.ar_adjustment_cents)],
-        ["Open AR remaining", m(controls.ar_remaining_cents)],
-        ["AR roll-forward difference", m(controls.rollforward_difference_cents)],
+        ["Currencies (amounts are never added across currencies)", ", ".join(controls.by_currency) or "None"],
     ]
-    if controls.by_currency:
-        rows.append(["CONTROLS BY CURRENCY", ""])
-        for currency, sub in controls.by_currency.items():
-            rows.extend(
-                [
-                    [f"{currency} receipts (gross)", m(sub.receipts_gross_cents)],
-                    [f"{currency} applied to AR", m(sub.applied_cents)],
-                    [f"{currency} cash control difference", m(sub.cash_difference_cents)],
-                    [f"{currency} bank vs AR applied difference", m(sub.applied_difference_cents)],
-                    [f"{currency} AR roll-forward difference", m(sub.rollforward_difference_cents)],
-                ]
-            )
+    for currency, sub in controls.by_currency.items():
+        rows.extend(
+            [
+                [f"{currency} CASH CONTROL", ""],
+                [f"{currency} receipts (gross)", m(sub.receipts_gross_cents)],
+                [f"{currency} applied to AR", m(sub.applied_cents)],
+                [f"{currency} unapplied cash (on account)", m(sub.unapplied_cents)],
+                [f"{currency} fee / rounding adjustments", m(sub.adjustment_cents)],
+                [f"{currency} held for review (not applied)", m(sub.held_cents)],
+                [f"{currency} already reconciled in source (skipped)", m(sub.skipped_cents)],
+                [f"{currency} cash control difference", m(sub.cash_difference_cents)],
+                [f"{currency} bank vs AR applied difference", m(sub.applied_difference_cents)],
+                [f"{currency} AR ROLL-FORWARD", ""],
+                [f"{currency} open AR before this run", m(sub.ar_opening_cents)],
+                [f"{currency} less: applied in this run", m(sub.ar_applied_cents)],
+                [f"{currency} less: approved non-cash adjustments", m(sub.ar_adjustment_cents)],
+                [f"{currency} open AR remaining", m(sub.ar_remaining_cents)],
+                [f"{currency} AR roll-forward difference", m(sub.rollforward_difference_cents)],
+            ]
+        )
     return rows
 
 

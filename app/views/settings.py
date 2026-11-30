@@ -18,10 +18,15 @@ layout.header("Settings", "Reviewer identity, investigation mode, reporting conf
               show_status=False)
 
 with st.container(border=True):
-    st.markdown("### Reviewer")
-    st.text_input("Reviewer name", key="reviewer", placeholder="First and last name",
+    st.markdown("### Reviewer (Demo User and Simulated Role)")
+    r1, r2 = st.columns([2, 1])
+    r1.text_input("Reviewer name", key="reviewer", placeholder="First and last name",
                   help="Recorded with each review decision. Self-declared: there is no enterprise sign-in.")
-    st.caption("Simulated review workflow: the name is not authenticated and grants no special authority.")
+    r2.selectbox("Role", ["AR Analyst", "Finance Approver"], key="role",
+                 help="AR Analyst investigates and submits; a different Finance Approver authorizes non-cash "
+                      "adjustments (maker-checker). Enforced in the service layer.")
+    st.caption("Simulated roles for the demo: the name and role are self-declared and not authenticated. This shows "
+               "where segregation of duties is enforced; it is not SSO, IAM or SOX compliance.")
 
 with st.container(border=True):
     st.markdown("### AI-Assisted Investigation")

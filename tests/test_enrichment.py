@@ -241,7 +241,10 @@ class TestDeductionDecisions:
         from ar_reconciliation.agent.workflow import apply_decisions
 
         out = self._run(tmp_path)
-        record_deduction_decision(out, "DED-B1-INV-1", "APPROVE", "A. Analyst")
+        # Maker-checker: an AR Analyst submits, a different Finance Approver authorizes.
+        record_deduction_decision(out, "DED-B1-INV-1", "SUBMIT", "A. Analyst", "contract allows WHT")
+        record_deduction_decision(out, "DED-B1-INV-1", "APPROVE", "F. Approver", "within the 3% limit",
+                                  role="Finance Approver")
         outcome = apply_decisions(out)
         assert outcome.controls.balanced
         ar = pd.read_excel(out, sheet_name="Reconciled Open AR").iloc[0]
@@ -274,7 +277,8 @@ class TestDeductionDecisions:
 
 
 def test_enrichment_comparison_on_the_demo_pack(tmp_path):
-    from ar_reconciliation.enrichment.comparison import COMPARISON_SHEET, run_with_comparison
+    """Offline benchmark (no product UI): the structured inputs measurably improve the run."""
+    from ar_reconciliation.enrichment.comparison import run_with_comparison
 
     inputs = load_inputs(DEMO / "customer_master.csv", DEMO / "contract_schedule.csv", DEMO / "remittance_advice.csv")
     out = tmp_path / "enriched.xlsx"
@@ -283,9 +287,14 @@ def test_enrichment_comparison_on_the_demo_pack(tmp_path):
     before = int(metrics.loc["Receipts matched automatically", "Baseline (Bank + AR)"])
     after = int(metrics.loc["Receipts matched automatically", "Enriched"])
     assert after > before
-    assert int(metrics.loc["Receipts needing AI investigation", "Enriched"]) < int(
-        metrics.loc["Receipts needing AI investigation", "Baseline (Bank + AR)"])
-    assert metrics.loc["Matching accuracy - correct automatic matches", "Enriched"].startswith("100.0%")
+    assert int(metrics.loc["Receipts requiring investigation", "Enriched"]) < int(
+        metrics.loc["Receipts requiring investigation", "Baseline (Bank + AR)"])
+    assert metrics.loc["Labeled automatic matches with exact allocations", "Enriched"] == "6/6"
     assert metrics.loc["Financial controls", "Enriched"] == "Passed"
-    assert COMPARISON_SHEET in pd.ExcelFile(out).sheet_names
-    assert (tmp_path / "enriched_baseline.xlsx").exists()
+    labeled = next(m for m in metrics.index if m.startswith("Labeled scenario accuracy"))
+    assert metrics.loc[labeled, "Enriched"] == "100.0% (11/11)"
+    assert metrics.loc[labeled, "Baseline (Bank + AR)"] == "45.5% (5/11)"
+    # The benchmark leaves the result workbook as a normal single run: no comparison
+    # sheet, no baseline workbook next to it.
+    assert "Enrichment Comparison" not in pd.ExcelFile(out).sheet_names
+    assert list(tmp_path.glob("*.xlsx")) == [out]

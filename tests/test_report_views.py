@@ -60,6 +60,7 @@ def test_report_after_analysis_and_approval(result_path, tmp_path):
     from ar_reconciliation.agent.workflow import apply_decisions, record_decision, run_analysis
     from ar_reconciliation.evidence import DocumentStore
     from ar_reconciliation.evidence.samples import SAMPLE_DOCUMENTS
+    from ar_reconciliation.io.report_state import ensure_report, report_is_current
 
     workbook = tmp_path / "result.xlsx"
     shutil.copy(result_path, workbook)
@@ -67,12 +68,20 @@ def test_report_after_analysis_and_approval(result_path, tmp_path):
     for name, (data, txns, _scenario) in SAMPLE_DOCUMENTS.items():
         store.add_bytes(data, name, txns)
     run_analysis(workbook, evidence_dir=tmp_path / "ev")
+    # Reports are generated on demand (#14): a business write marks them out of date.
+    assert not report_is_current(workbook)
+    assert ensure_report(workbook) and report_is_current(workbook)
 
     queue = pd.read_excel(workbook, sheet_name="Action & Review Queue", header=HEADER)
     assert "BTRX-000155" in set(queue["Bank Receipt ID"])
 
-    record_decision(workbook, "BTRX-000155", "APPROVE", "A. Analyst")
+    # The proposal carries a customer deduction: maker-checker (submit, independent approval).
+    record_decision(workbook, "BTRX-000155", "SUBMIT", "A. Analyst", "email states the deduction")
+    record_decision(workbook, "BTRX-000155", "APPROVE", "F. Approver", "documented deduction",
+                    role="Finance Approver")
     apply_decisions(workbook, evidence_dir=tmp_path / "ev")
+    assert not report_is_current(workbook)
+    assert ensure_report(workbook) and report_is_current(workbook)
 
     excel = pd.ExcelFile(workbook)
     assert excel.sheet_names[0] == DASHBOARD

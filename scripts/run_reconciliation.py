@@ -58,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     enrich.add_argument("--enriched-demo", action="store_true",
                         help="Use the synthetic enriched demo pack in data/sample/enriched/")
     enrich.add_argument("--compare", action="store_true",
-                        help="Also run the baseline (bank + AR only) and write the Enrichment Comparison")
+                        help="Offline benchmark: also run a temporary baseline (bank + AR only) and print the "
+                             "before/after metrics; the result workbook is the normal enriched run")
     enrich.add_argument("--expected", type=Path, help="Ground truth for matching accuracy (expected_matches.csv)")
     enrich.add_argument("--settlements", type=Path, help="Payment Settlement (gross / fee / net per channel payment)")
     cycle = parser.add_argument_group("continuous reconciliation (business ledger and mock ERP)")
@@ -104,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         result, comparison = run_with_comparison(args.bank, args.ar, args.output, inputs, args.expected,
                                                  verbose=not args.quiet)
         if not args.quiet:
-            print("\nEnrichment comparison (baseline vs enriched):")
+            print("\nEnrichment benchmark (baseline vs enriched, offline):")
             for _, row in comparison.iterrows():
                 print(f"  {row['Metric']:<50} {row['Baseline (Bank + AR)']!s:>16}  ->  {row['Enriched']!s}")
     else:
