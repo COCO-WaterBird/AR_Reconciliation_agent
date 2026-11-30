@@ -21,6 +21,8 @@ from ar_reconciliation.core.primitives import (
     normalize_text,
 )
 from ar_reconciliation.core.schema import (
+    OUT_LEDGER_RESERVED_COL,
+    OUT_SETTLEMENT_FEE_COL,
     AR_APPLIED_AMOUNT_COL,
     AR_CURRENCY_COL,
     AR_CUSTOMER_ID_COL,
@@ -45,8 +47,8 @@ from ar_reconciliation.core.schema import (
 )
 from ar_reconciliation.rules.policies import (
     MAX_CANDIDATES_IN_PROMPT,
-    MAX_PARTIAL_RESIDUAL_RATIO,
 )
+from ar_reconciliation.rules import policies as _policies
 
 __all__ = [
     "Candidate",
@@ -129,6 +131,35 @@ class Recommendation:
     validation_notes: list[str] = field(default_factory=list)
 
 
+
+def _safe_cents(value: Any) -> int:
+    try:
+        return money_to_cents(value)
+    except Exception:
+        return 0
+
+
+def effective_receipt_amounts(bank_row: Any) -> tuple[int, int, int]:
+    """
+    Gross, fee and net of a receipt as this run may use them.
+
+    Without a ledger or settlements these are the bank columns, unchanged.  A
+    recognised settlement fee is added to gross (AR may be cleared at gross);
+    an amount the business ledger already reserved in earlier runs is taken
+    out (its fee was decided then), so the cash cap is what is still available.
+    """
+    gross = _safe_cents(bank_row.get(BANK_GROSS_AMOUNT_COL, ""))
+    fee = _safe_cents(bank_row.get(BANK_FEES_COL, ""))
+    net = _safe_cents(bank_row.get(BANK_NET_AMOUNT_COL, ""))
+    settlement_fee = _safe_cents(bank_row.get(OUT_SETTLEMENT_FEE_COL, 0))
+    if settlement_fee > 0:
+        gross, fee = gross + settlement_fee, fee + settlement_fee
+    reserved = _safe_cents(bank_row.get(OUT_LEDGER_RESERVED_COL, 0))
+    if reserved > 0:
+        available = max(gross - reserved, 0)
+        return available, 0, available
+    return gross, fee, net
+
 def build_candidate_pool(
     ar_df: pd.DataFrame,
     bank_row: pd.Series,
@@ -206,8 +237,7 @@ def build_candidate_pool(
         )
     )
 
-    target_cents = money_to_cents(bank_row.get(BANK_NET_AMOUNT_COL, ""))
-    gross_cents = money_to_cents(bank_row.get(BANK_GROSS_AMOUNT_COL, ""))
+    gross_cents, _fee_cents, target_cents = effective_receipt_amounts(bank_row)
 
     # A refund or chargeback carries a negative amount.  Its absolute value is
     # the amount that would be reversed, which is what the candidate ranking
@@ -225,7 +255,9 @@ def build_candidate_pool(
         # An approved non-cash adjustment (discount, deduction) also reduces
         # what is left to pay.
         already_adjusted = money_to_cents(row.get("Approved Adjustment Amount", 0))
-        open_cents = max(original_open - already_applied - already_adjusted, 0)
+        # Reserved by earlier runs in the business ledger (absent without a ledger).
+        reserved = _safe_cents(row.get(OUT_LEDGER_RESERVED_COL, 0))
+        open_cents = max(original_open - reserved - already_applied - already_adjusted, 0)
         if open_cents <= 0:
             # Already fully settled by the deterministic engine.
             continue
@@ -281,7 +313,7 @@ def score_candidates(
                 if cand.open_amount_cents
                 else 1.0
             )
-            if ratio <= MAX_PARTIAL_RESIDUAL_RATIO:
+            if ratio <= _policies.MAX_PARTIAL_RESIDUAL_RATIO:
                 score += 35.0
             else:
                 score += max(0.0, 20.0 - ratio * 20.0)
@@ -389,9 +421,9 @@ def build_context(
         remitter_name=normalize_text(bank_row.get(BANK_REMITTER_NAME_COL, "")),
         customer_id=normalize_text(bank_row.get(BANK_CUSTOMER_ID_COL, "")),
         currency=normalize_text(bank_row.get(BANK_CURRENCY_COL, "")),
-        gross_amount_cents=money_to_cents(bank_row.get(BANK_GROSS_AMOUNT_COL, "")),
-        bank_fee_cents=money_to_cents(bank_row.get(BANK_FEES_COL, "")),
-        net_amount_cents=money_to_cents(bank_row.get(BANK_NET_AMOUNT_COL, "")),
+        gross_amount_cents=effective_receipt_amounts(bank_row)[0],
+        bank_fee_cents=effective_receipt_amounts(bank_row)[1],
+        net_amount_cents=effective_receipt_amounts(bank_row)[2],
         memo=normalize_text(bank_row.get(BANK_MEMO_COL, "")),
         memo_scenario=normalize_text(unmatched_row.get("Memo Scenario", "")),
         extracted_invoices=normalize_text(

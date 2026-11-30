@@ -19,6 +19,11 @@ Remittance Advice
     remittance_id, payment_reference, bank_transaction_id, payer_name,
     customer_id, payment_date, currency, invoice_number, amount_paid,
     deduction_amount, deduction_code, deduction_reason
+
+Payment Settlement (gross-to-net from a payment channel; see settlement.py)
+    settlement_id, gross_amount, fee_amount, net_amount, currency,
+    bank_transaction_id, payment_reference, payment_channel,
+    fee_responsibility (COMPANY / CUSTOMER), evidence_reference, customer_id
 """
 
 from __future__ import annotations
@@ -54,11 +59,17 @@ SCHEMAS: dict[str, dict[str, list[str]]] = {
         "optional": ["payment_reference", "bank_transaction_id", "payer_name", "customer_id", "payment_date",
                      "currency", "deduction_amount", "deduction_code", "deduction_reason"],
     },
+    "Payment Settlement": {
+        "required": ["settlement_id", "gross_amount", "fee_amount", "net_amount", "currency"],
+        "optional": ["bank_transaction_id", "payment_reference", "payment_channel", "fee_responsibility",
+                     "evidence_reference", "customer_id", "fee_currency"],
+    },
 }
 
 _MONEY = {
     "Contract Schedule": ["installment_amount"],
     "Remittance Advice": ["amount_paid", "deduction_amount"],
+    "Payment Settlement": ["gross_amount", "fee_amount", "net_amount"],
 }
 
 
@@ -69,12 +80,13 @@ class EnrichmentInputs:
     customers: pd.DataFrame | None = None
     contracts: pd.DataFrame | None = None
     remittances: pd.DataFrame | None = None
+    settlements: pd.DataFrame | None = None
     sources: list[dict] = field(default_factory=list)
     issues: list[dict] = field(default_factory=list)
 
     @property
     def empty(self) -> bool:
-        return all(f is None or f.empty for f in (self.customers, self.contracts, self.remittances))
+        return all(f is None or f.empty for f in (self.customers, self.contracts, self.remittances, self.settlements))
 
 
 def read_table(source: Path | str | bytes, name: str = "") -> pd.DataFrame:
@@ -140,13 +152,15 @@ def load_inputs(
     contracts: Path | str | bytes | pd.DataFrame | None = None,
     remittances: Path | str | bytes | pd.DataFrame | None = None,
     labels: dict[str, str] | None = None,
+    settlements: Path | str | bytes | pd.DataFrame | None = None,
 ) -> EnrichmentInputs:
     """Load and validate whichever structured inputs are supplied."""
     inputs = EnrichmentInputs()
     labels = labels or {}
     for kind, source, attr in (("Customer Master", customer_master, "customers"),
                                ("Contract Schedule", contracts, "contracts"),
-                               ("Remittance Advice", remittances, "remittances")):
+                               ("Remittance Advice", remittances, "remittances"),
+                               ("Payment Settlement", settlements, "settlements")):
         if source is None:
             continue
         label = labels.get(kind) or (Path(source).name if isinstance(source, (str, Path)) else kind)

@@ -174,6 +174,8 @@ rows = [
      lambda d: int(d.frame["contract_id"].nunique()) if not d.frame.empty else 0),
     (None, "Payment schedule", "Derived from contracts (instalments)", contracts, lambda d: d.used),
     ("Remittance Advice", "Remittance advice", "Customer allocations and deductions", remittance, lambda d: d.used),
+    ("Payment Settlement", "Payment settlements", "Gross / fee / net per channel payment",
+     details.get("Payment Settlement"), lambda d: d.used),
 ]
 with st.container(border=True):
     st.markdown('<div class="imp-sys-head"><span>Source</span><span class="r">Records</span><span>Data as of</span>'

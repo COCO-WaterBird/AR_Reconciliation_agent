@@ -194,7 +194,7 @@ def comparison_frame(before: dict, after: dict) -> pd.DataFrame:
 
 def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_path: Path, inputs,
                         expected: Path | pd.DataFrame | None = None, verbose: bool = False,
-                        evidence_dir: Path | None = None):
+                        evidence_dir: Path | None = None, ledger=None, erp=None):
     """
     Offline benchmark: the enriched run plus a throw-away baseline run.
 
@@ -202,6 +202,10 @@ def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_pat
     unchanged.  The baseline (bank + AR only) is written to a temporary file,
     measured and deleted; nothing is added to the result workbook.  Returns
     the enriched result and the comparison frame.
+
+    With a business ledger the enriched run goes through the ledger, while the
+    comparison is measured on a ledger-free enriched run, so the before/after
+    figures stay comparable however many runs the ledger has seen.
     """
     import tempfile
 
@@ -215,7 +219,16 @@ def run_with_comparison(bank_path: Path | None, ar_path: Path | None, output_pat
         # The baseline workbook is only measured, never reported on.
         run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=baseline_path, verbose=False,
                            build_report=False)
-        result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
-                                    verbose=verbose, enrichment_inputs=inputs, evidence_dir=evidence_dir)
-        frame = comparison_frame(measure(baseline_path, expected), measure(output_path, expected))
+        if ledger is not None:
+            from ar_reconciliation.services.lifecycle import new_run
+
+            measured_path = Path(tmp) / "enriched_only.xlsx"
+            run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=measured_path, verbose=False,
+                               enrichment_inputs=inputs, build_report=False)
+            result = new_run(bank_path, ar_path, output_path, ledger, erp, inputs, verbose=verbose)
+        else:
+            measured_path = output_path
+            result = run_reconciliation(bank_path=bank_path, ar_path=ar_path, output_path=output_path,
+                                        verbose=verbose, enrichment_inputs=inputs, evidence_dir=evidence_dir)
+        frame = comparison_frame(measure(baseline_path, expected), measure(measured_path, expected))
     return result, frame

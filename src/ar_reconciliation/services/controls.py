@@ -46,6 +46,8 @@ import pandas as pd
 
 from ar_reconciliation.core.primitives import cents_to_money, money_to_cents, normalize_text
 from ar_reconciliation.core.schema import (
+    OUT_LEDGER_RESERVED_COL,
+    OUT_SETTLEMENT_FEE_COL,
     AR_INVOICE_COL,
     AR_OPEN_AMOUNT_COL,
     BANK_ADJUSTMENT_AMOUNT_COL,
@@ -277,9 +279,19 @@ def compute_output_controls(ar_df: pd.DataFrame, bank_df: pd.DataFrame) -> Contr
         bank[column] = bank[column].astype(object).fillna("")
     bank[BANK_APPLIED_AMOUNT_TOTAL_COL] = bank[BANK_APPLIED_AMOUNT_TOTAL_COL].astype(object).fillna("")
     bank["__gross_amount_cents"], _ = parse_money_column(bank, BANK_GROSS_AMOUNT_COL)
+    # Optional columns, absent unless a ledger / settlements were used:
+    #   + a recognised settlement fee (gross = bank amount + fee);
+    #   - the amount earlier runs already reserved (business ledger), which this
+    #     run's receipt and invoice figures exclude.
+    if OUT_SETTLEMENT_FEE_COL in bank.columns:
+        bank["__gross_amount_cents"] = bank["__gross_amount_cents"] + _cents(bank[OUT_SETTLEMENT_FEE_COL].astype(object).fillna(""))
+    if OUT_LEDGER_RESERVED_COL in bank.columns:
+        bank["__gross_amount_cents"] = bank["__gross_amount_cents"] - _cents(bank[OUT_LEDGER_RESERVED_COL].astype(object).fillna(""))
 
     ar[OUT_APPLIED_AMOUNT_COL] = ar[OUT_APPLIED_AMOUNT_COL].astype(object).fillna("")
     opening, _ = parse_money_column(ar, AR_OPEN_AMOUNT_COL)
+    if OUT_LEDGER_RESERVED_COL in ar.columns:
+        opening = opening - _cents(ar[OUT_LEDGER_RESERVED_COL].astype(object).fillna(""))
     applied = _cents(ar[OUT_APPLIED_AMOUNT_COL])
     if OUT_APPROVED_ADJUSTMENT_COL in ar.columns:
         adjusted = _cents(ar[OUT_APPROVED_ADJUSTMENT_COL].astype(object).fillna(""))

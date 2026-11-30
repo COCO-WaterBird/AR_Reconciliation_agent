@@ -7,8 +7,14 @@ exercise the real matching rules rather than a simplified model of them.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+# The review app keeps a persistent workspace (data/workspace: result workbook,
+# business ledger, mock ERP).  Tests must never write into it: every app
+# session under test gets its own temporary workspace instead.
+os.environ["AR_UI_WORKSPACE"] = "temp"
 
 import pandas as pd
 import pytest

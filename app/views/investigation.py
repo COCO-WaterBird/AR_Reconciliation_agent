@@ -210,6 +210,43 @@ if own is not None and not own.empty:
                     state.flash(message, "success" if ok else "error")
                     st.rerun()
 
+# --- Business ledger: this receipt across runs ---------------------------------------------------
+balance = services.ledger().receipt_balance(txn)
+if balance is not None:
+    with st.container(border=True):
+        st.markdown("### Payment Allocations (Business Ledger)")
+        st.caption("Across all runs. Allocations change; the bank statement and the ERP invoices never do. Posted "
+                   "allocations cannot be changed here.")
+        money = lambda cents: fmt.money(cents / 100, balance.currency)  # noqa: E731
+        c.kv([("Gross Customer Payment", money(balance.gross)), ("Net Bank Settlement", money(balance.net)),
+              ("Fee Stated / Recognised", f"{money(balance.fee)} / {money(balance.fee_recognized)}"),
+              ("Eligible AR Application", money(balance.eligible)),
+              ("Confirmed Not Posted", money(balance.confirmed)), ("Posted", money(balance.posted)),
+              ("Available to Allocate", money(balance.available)),
+              ("Unexplained Difference", money(balance.unexplained))])
+        allocations = services.ledger_allocations(txn)
+        if not allocations.empty:
+            st.dataframe(allocations[["Kind", "Invoice", "Amount", "Status", "Source", "Method", "Reviewer", "Reason",
+                                      "Original Proposal", "Run"]], hide_index=True, use_container_width=True,
+                         column_config={"Amount": c.money_col("Amount"),
+                                        "Reason": st.column_config.TextColumn(width="medium")})
+        reason = st.text_input("Reason (required to withdraw)", key=f"ledger_reason_{txn}")
+        b1, b2, _ = st.columns([1.6, 1.8, 3])
+        proposed = 0 if allocations.empty else int((allocations["Status"] == "PROPOSED").sum())
+        unposted = 0 if allocations.empty else int(allocations["Status"].isin(
+            ["PROPOSED", "CONFIRMED", "READY_TO_POST", "POSTING_FAILED"]).sum())
+        if b1.button(f"Confirm Proposed ({proposed})", disabled=not proposed or not st.session_state.reviewer,
+                     key=f"ledger_confirm_{txn}", help="Re-checked against the ledger controls before it is confirmed."):
+            ok, message = services.confirm_receipt(txn, reason)
+            state.flash(message, "success" if ok else "error")
+            st.rerun()
+        if b2.button(f"Withdraw Unposted ({unposted})", disabled=not unposted or not st.session_state.reviewer,
+                     key=f"ledger_withdraw_{txn}",
+                     help="Cancels unposted allocations so the amount can be re-matched (Reprocess Exceptions)."):
+            ok, message = services.withdraw_receipt(txn, reason)
+            state.flash(message, "success" if ok else "error")
+            st.rerun()
+
 # --- Evidence / AI / Validation / Review in tabs -----------------------------------------------
 tab_ai, tab_evidence, tab_policy, tab_review = st.tabs(
     ["AI Investigation", "Supporting Evidence", "Financial Validation & Decision", "Human Review"])
@@ -368,9 +405,10 @@ with tab_review:
     if review is None:
         st.info("Run the investigation before recording a review decision.")
     else:
-        options = ["Approve Proposal", "Reject Proposal", "Request More Evidence", "Submit for Authorization"]
+        options = ["Approve Proposal", "Reject Proposal", "Request More Evidence", "Submit for Authorization",
+                   "Defer - Keep Unapplied"]
         codes = {"Approve Proposal": "APPROVE", "Reject Proposal": "REJECT", "Request More Evidence": "MORE_EVIDENCE",
-                 "Submit for Authorization": "SUBMIT"}
+                 "Submit for Authorization": "SUBMIT", "Defer - Keep Unapplied": "DEFER"}
         choice = st.radio("Review decision", options, horizontal=True, key=f"decision_{txn}",
                           index=1 if not policy.execution_allowed else 0)
         comment = st.text_area("Review comments", key=f"comment_{txn}", height=80)

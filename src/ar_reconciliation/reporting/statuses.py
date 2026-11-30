@@ -43,6 +43,8 @@ __all__ = [
     "cents",
     "text",
     "receipt_statuses",
+    "RECEIPT_VIEWS",
+    "receipt_view_masks",
 ]
 
 MATCH_STATUSES = (
@@ -60,9 +62,17 @@ REVIEW_STATUSES = (
     "More Evidence Requested",
     "Submitted - Pending Authorization",
     "Deduction Rejected - Dispute / Collection",
+    "Deferred - Kept Unapplied",
     "Not Required",
 )
 POSTING_STATUS = "Not Posted (ERP/GL Not Integrated)"
+
+# The receipt views shown on the Reconciliation page and counted on the
+# Overview.  One definition for both pages: every match-status view is an
+# exact Match Status value (mutually exclusive, so the views add up to all
+# receipts), and "Pending Review" is exactly the Review Status the Overview
+# KPI counts.
+RECEIPT_VIEWS = (*MATCH_STATUSES, "Pending Review")
 
 _SOURCE_RECONCILED = {"reconciled", "matched", "closed"}
 _REVIEW_BANK_STATUSES = {"pending review", "exception"}
@@ -87,11 +97,20 @@ def _decision(value: object) -> str:
     return "MORE_EVIDENCE" if raw in {"REQUEST_MORE_EVIDENCE", "MORE_EVIDENCE"} else raw
 
 
+def _gross(row: pd.Series) -> int:
+    """Gross receipt; a fee recognised from a Payment Settlement is part of it."""
+    return cents(row.get("Gross Receipt Amount")) + cents(row.get("Recognized Settlement Fee"))
+
+
 def _match_status(row: pd.Series) -> str:
-    gross = cents(row.get("Gross Receipt Amount"))
+    gross = _gross(row)
     applied = cents(row.get("AR Applied Amount Total"))
     unapplied = cents(row.get("Unapplied Amount"))
+    reserved = cents(row.get("Ledger Reserved Amount"))
     if text(row.get("Status")).lower() in _SOURCE_RECONCILED and applied <= 0:
+        return "Previously Reconciled"
+    if reserved > 0 and applied <= 0 and reserved >= gross:
+        # Fully allocated in earlier runs (business ledger).
         return "Previously Reconciled"
     if gross < 0:
         return "Refund / Reversal"
@@ -166,6 +185,8 @@ def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
             review_status = "More Evidence Requested"
         elif decision == "SUBMIT":
             review_status = "Submitted - Pending Authorization"
+        elif decision == "DEFER":
+            review_status = "Deferred - Kept Unapplied"
         elif key in deduction_state:
             # The cash may be fully applied while a deduction is still open: the
             # invoice balance is not resolved, so the receipt is not "Not Required".
@@ -185,7 +206,8 @@ def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
         else:
             settled_by = ""
 
-        gross = cents(row.get("Gross Receipt Amount"))
+        gross = _gross(row)
+        reserved = cents(row.get("Ledger Reserved Amount"))
         rows.append({
             "key": key,
             "Bank Transaction ID": text(row.get("Bank Transaction ID")),
@@ -194,12 +216,13 @@ def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
             "ERP Customer ID": text(row.get("ERP Customer ID")),
             "Currency": text(row.get("Currency")).upper(),
             "gross": gross,
-            "fees": cents(row.get("Bank Fees")),
+            "fees": cents(row.get("Bank Fees")) + cents(row.get("Recognized Settlement Fee")),
             "applied": cents(row.get("AR Applied Amount Total")),
             "unapplied": cents(row.get("Unapplied Amount")),
             "adjustment": cents(row.get("Fee / Rounding Adjustment")),
             "held": cents(row.get("Held For Review Amount")),
-            "skipped": gross if match == "Previously Reconciled" else 0,
+            # Reconciled in the source, or reserved by earlier runs in the ledger.
+            "skipped": gross if match == "Previously Reconciled" else reserved,
             "Match Status": match,
             "Review Status": review_status,
             "Posting Status": POSTING_STATUS,
@@ -223,3 +246,10 @@ def receipt_statuses(bank: pd.DataFrame, review: pd.DataFrame | None = None,
         "Processing Notes", "Resolution ID", "Evidence Source",
     ]
     return pd.DataFrame(rows, columns=columns)
+
+
+def receipt_view_masks(frame: pd.DataFrame) -> dict[str, pd.Series]:
+    """Boolean row mask per :data:`RECEIPT_VIEWS` entry for a frame with Match/Review Status columns."""
+    masks = {status: frame["Match Status"] == status for status in MATCH_STATUSES}
+    masks["Pending Review"] = frame["Review Status"] == "Pending Review"
+    return masks

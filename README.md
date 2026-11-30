@@ -23,6 +23,7 @@
 - [Financial Policy Enforcement](#financial-policy-enforcement)
 - [AR Intelligence Review Application](#ar-intelligence-review-application)
 - [Evidence-Enriched Cash Application](#evidence-enriched-cash-application)
+- [Continuous Reconciliation: Ledger, Posting and Mock ERP](#continuous-reconciliation-ledger-posting-and-mock-erp)
 - [Financial Controls: Authorization, Approval History, Re-runs](#financial-controls-authorization-approval-history-re-runs)
 - [Evidence-Based Exception Resolution](#evidence-based-exception-resolution)
 - [Output](#output)
@@ -173,6 +174,7 @@ streamlit run app/review_app.py
 | Exception Investigation | One receipt: bank transaction vs. candidate invoices, evidence, AI analysis (labeled), rule results, final policy decision, review |
 | Evidence Center | Document upload and linking; read-only mailbox sync (demo mailbox, optional Gmail); lifecycle Uploaded → Parsed → Linked → Retrieved → Cited |
 | Financial Controls | Control matrix by currency, transactions blocked by policy, overridden AI proposals |
+| Posting | Posting queue (Ready to Post), batch history with retry and ERP sync, Mock ERP open AR, receipts and journal |
 | Reports | Excel package and CSV extracts with period and run ID |
 | Audit History | Runs, investigations, validations, decisions and executions |
 | Settings | Reviewer, AI-assisted mode (key never displayed), read-only policy configuration, diagnostics |
@@ -981,6 +983,88 @@ Review workload falls by only one receipt. The authorized and unauthorized deduc
 
 ---
 
+## Continuous Reconciliation: Ledger, Posting and Mock ERP
+
+A result workbook describes one run. The **business ledger** (`src/ar_reconciliation/ledger/`, a SQLite file
+using Python's built-in `sqlite3`, no ORM) holds what has to survive the next run and a restart: runs, receipts,
+invoices, payment allocations, posting batches and rule versions. The bank statement and the ERP invoices are
+never changed; only allocations are.
+
+```mermaid
+flowchart LR
+    IN["Bank + AR + structured inputs"] --> RES["Ledger reservations<br/>match only what is still open"]
+    RES --> ENG["Deterministic engine (unchanged)"]
+    ENG --> ALC["Allocations<br/>PROPOSED / CONFIRMED"]
+    REV["Human review<br/>approve, confirm, withdraw, defer"] --> ALC
+    ALC --> RDY["Ready to Post<br/>ledger controls pass"]
+    RDY --> PB["Posting batch<br/>idempotent per line"]
+    PB --> ERP["Mock ERP<br/>own SQLite, validates balances"]
+    ERP --> SYNC["ERP open AR export"]
+    SYNC --> RP["Reprocess Exceptions"]
+    RP --> RES
+```
+
+### Amount model (per receipt, per currency)
+
+| Amount | Meaning |
+|---|---|
+| G, N, F | Gross customer payment, net bank settlement and the withheld fee: **N + F = G** |
+| E | Eligible AR application: N plus the fee **recognised as company-borne** (bank statement fee confirmed by a reviewer, or a settlement fee within the versioned fee policy, with evidence) |
+| C, P | Confirmed-not-posted and posted CASH allocations |
+| A | Available to allocate: **A = E − C − P ≥ 0** |
+
+A FEE is part of the cash identity; it is never deducted from A, so AR can be cleared at gross (the 10,000 / 290 /
+9,710 example) without the fee being counted twice. DISCOUNT, DEDUCTION and ROUNDING reduce the invoice but use
+no cash. Every invoice keeps `remaining = known ERP open − posted since − reserving unposted ≥ 0`. Each write that
+reserves money runs in one `BEGIN IMMEDIATE` transaction with unique constraints; an allocation that would break
+an invariant is kept as a proposal with the reason, never reserved.
+
+### Runs, review and posting
+
+- **New Reconciliation Run** (Data Import): earlier confirmed or posted amounts are reserved, so each receipt
+  and invoice is matched only for what is still open. A receipt re-imported with different amounts is held as a
+  conflict. Engine proposals awaiting review are superseded by the next run.
+- **Reprocess Exceptions** (Exception Workbench): the latest bank file against the mock ERP's *current* open AR.
+- **Review**: approved AI resolutions and deductions are confirmed in the ledger in one transaction, before the
+  workbook is written. A reviewer can also confirm the engine's proposals, withdraw unposted allocations (with a
+  reason; posted ones never change) or defer a receipt.
+- **Posting** (new page): Ready-to-Post allocations are posted in batches.
+  - Each allocation has a stable posting key, and the Mock ERP refuses a key twice and returns the original
+    reference.
+  - A batch is idempotent; only failed lines are retried.
+  - A line whose ERP outcome was lost stays "in progress" until *Sync with ERP* resolves it.
+  - The ERP validates every line against its own current balances.
+- **Mock ERP** (`src/ar_reconciliation/erp/`): Cash Receipt Posting once per receipt (Dr Cash / Cr Payment
+  Clearing), fee and Cash Application postings, a journal, and an open-AR export for the next run. It is a
+  simulation; no real ERP, bank or GL is connected.
+
+### Policies and fees
+
+- Configurable business policies (tolerances, optional strategies, settlement-fee limits per channel and
+  currency, evidence requirement) live in `rules/rules_config.json`, editable on **Settings**. Every change is
+  a new version and every run records the version it used. Hard financial controls stay in code.
+- **Payment Settlement** is a fourth optional structured input (gross, fee, net, channel, fee responsibility,
+  evidence). A fee is recognised only when it is evidenced, company-borne and within policy. Otherwise the
+  receipt goes to review with the reason, and it is never matched by amount on its net.
+
+```bash
+python scripts/run_reconciliation.py --ledger data/ledger/ar_ledger.db --output result.xlsx            # new run
+python scripts/run_reconciliation.py --ledger data/ledger/ar_ledger.db --output result.xlsx --reprocess
+```
+
+**Not implemented (by design for this portfolio scope):**
+
+- Multi-user permissions;
+- An asynchronous posting queue (the Mock ERP is synchronous);
+- A general ledger;
+- A reversal workflow for posted entries;
+- Automatic splitting of a combined multi-customer payout;
+- Customer-specific rules;
+- FX difference postings;
+- Real Stripe, bank or ERP APIs.
+
+The UI workspace (`data/workspace`) is a single-user store.
+
 ## Financial Controls: Authorization, Approval History, Re-runs
 
 **Three separate controls.** These apply to every non-cash adjustment (an early-payment discount or a customer deduction):
@@ -1013,6 +1097,8 @@ The review sheet holds only the current decision. A changed proposal voids the o
 - A re-run of the same batch archives the previous workbook under `versions/` and carries forward the applications already in force, each with a stable *Application ID*.
 - Balances, statuses and the audit trail therefore agree, and nothing is applied twice.
 - An application whose proposal changed is listed as *not carried forward* for re-review.
+- With the business ledger (the review app), a re-run does not carry applications forward: the ledger already
+  reserves them, so the receipt shows as *Previously Reconciled* and its cash is never allocated twice.
 
 **Reporting.**
 

@@ -1,0 +1,29 @@
+{
+  "_comment": "Configurable business policies. Hard financial controls (customer, currency, open balance, cash cap, holds, approvals) are code and cannot be configured here. Defaults equal the engine's historical constants.",
+  "version": "2026.11.29-default",
+  "matching": {
+    "amount_tolerance_cents": 0,
+    "rounding_tolerance_cents": 2,
+    "small_residual_write_off_cents": 500,
+    "max_candidates_per_bank_receipt": 80,
+    "max_partial_residual_ratio": 0.10,
+    "min_partial_residual_cents": 100
+  },
+  "strategies": {
+    "_comment": "Optional matching strategies. The memo invoice reference and the structured allocation are evidence-based and always on.",
+    "amount_combination": true,
+    "partial_combination": true
+  },
+  "fees": {
+    "_comment": "Settlement fees (Payment Settlement input). A fee is recognised only with evidence, company responsibility and within these limits; otherwise it goes to review. Amounts in each currency's own units.",
+    "evidence_required": true,
+    "channels": {
+      "STRIPE": {"fee_type": "Processing Fee", "max_pct": 4.0, "max_amount": {"USD": 1000, "CAD": 1300, "EUR": 900}},
+      "CARD": {"fee_type": "Processing Fee", "max_pct": 4.0, "max_amount": {"USD": 1000, "CAD": 1300, "EUR": 900}},
+      "PAYPAL": {"fee_type": "Processing Fee", "max_pct": 4.5, "max_amount": {"USD": 1000, "CAD": 1300, "EUR": 900}},
+      "ACH": {"fee_type": "ACH Fee", "max_pct": 1.0, "max_amount": {"USD": 25, "CAD": 30, "EUR": 25}},
+      "WIRE": {"fee_type": "Wire Transfer Fee", "max_pct": 1.0, "max_amount": {"USD": 75, "CAD": 90, "EUR": 70}},
+      "BANK": {"fee_type": "Bank Fee", "max_pct": 1.0, "max_amount": {"USD": 50, "CAD": 60, "EUR": 50}}
+    }
+  }
+}

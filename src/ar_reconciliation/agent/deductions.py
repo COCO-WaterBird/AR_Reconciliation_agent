@@ -183,7 +183,13 @@ def apply_deduction_decisions(
         opening = money_to_cents(ar.at[idx, "Open Amount"])
         applied = money_to_cents(ar.at[idx, "Applied Amount"] if "Applied Amount" in ar else 0)
         adjusted = money_to_cents(ar.at[idx, OUT_APPROVED_ADJUSTMENT_COL])
-        remaining = max(opening - applied - adjusted, 0)
+        reserved = 0
+        if "Ledger Reserved Amount" in ar.columns:  # earlier runs (business ledger)
+            try:
+                reserved = money_to_cents(ar.at[idx, "Ledger Reserved Amount"])
+            except Exception:
+                reserved = 0
+        remaining = max(opening - reserved - applied - adjusted, 0)
         if amount <= 0 or amount > remaining:
             record(row, "Rejected", f"The deduction exceeds the invoice's open balance ({remaining / 100:,.2f}).")
             continue

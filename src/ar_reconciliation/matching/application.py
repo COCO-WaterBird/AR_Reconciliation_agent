@@ -64,6 +64,7 @@ def apply_match(
     result: MatchResult,
     currency_key: str,
     close_invoice: bool,
+    allocation_sink: list | None = None,
 ) -> tuple[int, int]:
     """
     Write reconciliation results back to dataframes.
@@ -147,6 +148,16 @@ def apply_match(
     for i, idx in enumerate(result.ar_indexes):
         applied_cents = per_invoice_applied[i]
         residual_cents = per_invoice_residual[i]
+        if allocation_sink is not None and applied_cents > 0:
+            # The per-invoice split, for the business ledger (read-only use).
+            allocation_sink.append({
+                "receipt": normalize_text(bank_row[BANK_TRANSACTION_ID_COL]),
+                "invoice": normalize_text(ar_df.at[idx, AR_INVOICE_COL]),
+                "kind": "CASH",
+                "amount": int(applied_cents),
+                "method": result.method,
+                "source": "STRUCTURED" if result.allocations is not None else "ENGINE",
+            })
 
         # An invoice may be paid by several receipts (instalments).  The
         # applied amount, the transaction list and the residual are therefore

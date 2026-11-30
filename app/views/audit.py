@@ -6,12 +6,43 @@ import pandas as pd
 import streamlit as st
 
 from app.ui import components as c
-from app.ui import layout, services
+from app.ui import layout, services, state
 
 layout.header("Audit History", "Events recorded for the current reconciliation workbook.", show_status=False)
-c.callout("Audit records are stored in the result workbook of this session (Approval Records, Audit Trail, "
-          "AI Exception Log). There is no persistent, cross-session audit database; download the Excel package to "
-          "retain them.", "warn")
+c.callout("Workbook audit records (Approval Records, Audit Trail, AI Exception Log) belong to the current run. "
+          "Run History, allocations, postings and rule versions persist in the business ledger of the workspace "
+          "(SQLite) and survive a restart.", "")
+
+# --- Run History (business ledger) -------------------------------------------------------------
+with st.container(border=True):
+    st.markdown("### Run History")
+    runs = pd.DataFrame(services.ledger().runs())
+    if runs.empty:
+        st.caption("No ledger runs yet.")
+    else:
+        runs["Workbook"] = [("Archived" if (state.workspace() / "runs" / f"{r}.xlsx").exists() else "")
+                            for r in runs["run_id"]]
+        st.dataframe(runs[["run_id", "run_type", "started_at", "status", "batch_id", "rule_version", "summary",
+                           "Workbook"]].rename(columns={
+            "run_id": "Run", "run_type": "Type", "started_at": "Started (UTC)", "status": "Status",
+            "batch_id": "Input Batch", "rule_version": "Rule Version", "summary": "Summary"}),
+            hide_index=True, use_container_width=True,
+            column_config={"Summary": st.column_config.TextColumn(width="large")})
+        chosen = st.selectbox("Download a past run's workbook", [r for r in runs["run_id"]
+                                                                 if (state.workspace() / "runs" / f"{r}.xlsx").exists()]
+                              or ["None archived"], key="audit_run_pick")
+        archived = state.workspace() / "runs" / f"{chosen}.xlsx"
+        if archived.exists():
+            st.download_button("Download Workbook", archived.read_bytes(), file_name=archived.name,
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    events_frame = pd.DataFrame(services.ledger().events())
+    if not events_frame.empty:
+        with st.expander(f"Ledger events ({len(events_frame)})"):
+            st.dataframe(events_frame.rename(columns={"at": "At (UTC)", "event": "Event", "ref": "Reference",
+                                                      "detail": "Detail"}).drop(columns=["event_id"]),
+                         hide_index=True, use_container_width=True,
+                         column_config={"Detail": st.column_config.TextColumn(width="large")})
+
 if not layout.require_run():
     st.stop()
 

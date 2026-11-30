@@ -61,6 +61,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="Offline benchmark: also run a temporary baseline (bank + AR only) and print the "
                              "before/after metrics; the result workbook is the normal enriched run")
     enrich.add_argument("--expected", type=Path, help="Ground truth for matching accuracy (expected_matches.csv)")
+    enrich.add_argument("--settlements", type=Path, help="Payment Settlement (gross / fee / net per channel payment)")
+    cycle = parser.add_argument_group("continuous reconciliation (business ledger and mock ERP)")
+    cycle.add_argument("--ledger", type=Path, help="Business ledger file (SQLite); enables multi-run reconciliation")
+    cycle.add_argument("--mock-erp", type=Path, help="Mock ERP file (SQLite); seeded from the AR file once")
+    cycle.add_argument("--reprocess", action="store_true",
+                       help="Reprocess Exceptions: latest run's bank file against the ERP's current open AR")
     args = parser.parse_args(argv)
 
     inputs = None
@@ -72,14 +78,28 @@ def main(argv: list[str] | None = None) -> int:
         args.contracts = args.contracts or demo / "contract_schedule.csv"
         args.remittance = args.remittance or demo / "remittance_advice.csv"
         args.expected = args.expected or demo / "expected_matches.csv"
-    if args.customer_master or args.contracts or args.remittance:
+    if args.customer_master or args.contracts or args.remittance or args.settlements:
         from ar_reconciliation.enrichment import load_inputs
 
-        inputs = load_inputs(args.customer_master, args.contracts, args.remittance)
+        inputs = load_inputs(args.customer_master, args.contracts, args.remittance, settlements=args.settlements)
         for issue in inputs.issues:
             print(f"Data quality: {issue['Source']} {issue['File']} row {issue['Row']}: {issue['Issue']}")
 
-    if inputs is not None and args.compare:
+    if args.ledger:
+        from ar_reconciliation.erp import MockERP
+        from ar_reconciliation.ledger import Ledger
+        from ar_reconciliation.services import lifecycle
+
+        ledger = Ledger(args.ledger)
+        erp = MockERP(args.mock_erp or args.ledger.with_name("mock_erp.db"))
+        if args.reprocess:
+            result = lifecycle.reprocess(args.output, ledger, erp, args.ledger.parent, inputs, verbose=not args.quiet)
+        else:
+            result = lifecycle.new_run(args.bank, args.ar, args.output, ledger, erp, inputs, verbose=not args.quiet)
+        if not args.quiet:
+            run = ledger.latest_run()
+            print(f"Ledger run {run['run_id']} ({run['run_type']}): {run['summary']}")
+    elif inputs is not None and args.compare:
         from ar_reconciliation.enrichment.comparison import run_with_comparison
 
         result, comparison = run_with_comparison(args.bank, args.ar, args.output, inputs, args.expected,
