@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -265,8 +266,15 @@ class Ledger:
 
     def start_run(self, run_type: str, batch_id: str, rules: dict[str, Any] | None = None,
                   bank_file: str = "", ar_file: str = "") -> str:
-        run_id = "RUN-" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + _sha(batch_id, _now(), run_type)[:6].upper()
         with self.transaction() as con:
+            # Unique per run: the UTC second plus a random suffix, re-drawn if
+            # taken.  (The suffix used to be a hash of batch + second + type, so
+            # two runs of one batch in the same second got the same ID.)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+            while True:
+                run_id = f"RUN-{stamp}-{secrets.token_hex(3).upper()}"
+                if con.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone() is None:
+                    break
             version = ""
             if rules:
                 version = str(rules.get("version", ""))
