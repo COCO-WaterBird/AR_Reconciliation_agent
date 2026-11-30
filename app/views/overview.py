@@ -5,6 +5,8 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from ar_reconciliation.reporting.invoices import invoice_summary
+
 from app.ui import charts, layout, services
 from app.ui import components as c
 from app.ui import fmt
@@ -18,7 +20,8 @@ m = model.metrics
 cash = m.cash_by_currency
 policies = services.policies()
 
-# --- KPI cards ----------------------------------------------------------------
+# --- Bank Receipt Summary (KPI cards) --------------------------------------------
+st.markdown("### Bank Receipt Summary")
 row1 = st.columns(4)
 with row1[0]:
     c.kpi("Total Bank Receipts", fmt.count(m.total_receipts),
@@ -68,6 +71,53 @@ if not ledger_rows.empty:
     with row3[3]:
         failed = int((ledger_rows["Posting Status"] == "Posting Failed").sum())
         c.kpi("Posting Failed", fmt.count(failed), "Retry on the Posting page" if failed else "No failed postings")
+
+# --- AR Invoice Summary: the same allocations, grouped by invoice -----------------------
+st.write("")
+st.markdown("### AR Invoice Summary")
+ar_summary = invoice_summary(services.ar_invoices())
+if ar_summary.empty:
+    st.caption("This run has no AR invoices.")
+else:
+    def by_currency(column: str) -> list[str]:
+        return [fmt.money(v, cur, cents=True) for cur, v in zip(ar_summary["Currency"], ar_summary[column])]
+
+    def rates(column: str) -> list[str]:
+        return [f"{cur} {fmt.pct(v)}" for cur, v in zip(ar_summary["Currency"], ar_summary[column])]
+
+    ar_row = st.columns(4)
+    with ar_row[0]:
+        c.kpi("Open Invoices in Scope", fmt.count(int(ar_summary["Invoices in Scope"].sum())),
+              f"{int(ar_summary['Fully Cleared'].sum())} fully · {int(ar_summary['Partially Cleared'].sum())} "
+              f"partially cleared · {int(ar_summary['Uncleared'].sum())} uncleared (projected)")
+    with ar_row[1]:
+        c.kpi("Invoice Clearance Rate (Count)", rates("Count Clearance Rate"),
+              "Fully cleared ÷ invoices in scope, per currency (projected)")
+    with ar_row[2]:
+        c.kpi("AR Clearance Rate (Amount)", rates("Amount Clearance Rate"),
+              "(Cash applied + authorized adjustments) ÷ beginning open AR (projected)")
+    with ar_row[3]:
+        c.kpi("Remaining AR (Projected)", by_currency("Projected Remaining AR"),
+              "Before posting; not ERP clearance")
+    table = ar_summary.copy()
+    money_columns = [col for col in table.columns if col not in (
+        "Currency", "Invoices in Scope", "Fully Cleared", "Partially Cleared", "Uncleared", "Count Clearance Rate",
+        "Amount Clearance Rate", "Previously Allocated Invoices", "Credit Balance Invoices")]
+    for col in money_columns:
+        table[col] = table[col] / 100
+    with st.expander("AR invoice clearance by currency and lifecycle stage", expanded=False):
+        st.dataframe(table, hide_index=True, use_container_width=True, column_config={
+            **{col: c.money_col(col) for col in money_columns},
+            "Count Clearance Rate": c.pct_col("Count Clearance Rate"),
+            "Amount Clearance Rate": c.pct_col("Amount Clearance Rate"),
+        })
+        st.caption("Scope: invoices with a positive balance open for this run. Previously Allocated invoices (and "
+                   "their earlier-run allocations) and credit balances are outside both numerator and denominator "
+                   "and are shown separately. **This Run** figures are projected (before posting). **Ledger** "
+                   "figures are by lifecycle stage across runs: Proposed (not reserved), Confirmed - Not Posted, "
+                   "Posted (ERP); each allocation is in exactly one stage. Authorized adjustments reduce AR but are "
+                   "not cash collected: the Cash Application Rate (bank side) excludes them. Amounts are never "
+                   "added across currencies.")
 
 st.write("")
 left, right = st.columns([5, 7])

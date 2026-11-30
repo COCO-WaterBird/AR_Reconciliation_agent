@@ -205,9 +205,19 @@ def consolidate(amounts_by_currency: dict[str, int], config: ReportingConfig) ->
 
 
 def ar_remaining(ar: pd.DataFrame) -> pd.DataFrame:
-    """Per AR row: opening, applied, adjustment and remaining balance in cents."""
+    """
+    Per AR row: opening, applied, adjustment and remaining balance in cents.
+
+    ``opening`` is this run's opening balance: the file's Open Amount minus
+    what earlier runs already allocated in the business ledger (``Ledger
+    Reserved Amount``), the same basis the AR roll-forward control uses
+    (services.controls.compute_output_controls).  ``reserved`` keeps that
+    prior allocation visible.
+    """
     frame = pd.DataFrame(index=ar.index)
-    frame["opening"] = ar["Open Amount"].apply(cents) if "Open Amount" in ar else 0
+    frame["file_open"] = ar["Open Amount"].apply(cents) if "Open Amount" in ar else 0
+    frame["reserved"] = ar["Ledger Reserved Amount"].apply(cents) if "Ledger Reserved Amount" in ar else 0
+    frame["opening"] = frame["file_open"] - frame["reserved"]
     frame["applied"] = ar["Applied Amount"].apply(cents) if "Applied Amount" in ar else 0
     frame["adjustment"] = (
         ar["Approved Adjustment Amount"].apply(cents) if "Approved Adjustment Amount" in ar else 0

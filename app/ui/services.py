@@ -786,6 +786,40 @@ def ledger_allocations(txn: str | None = None, statuses: list[str] | None = None
                                  "posting_key": "Posting Key"})
 
 
+def ar_invoices() -> pd.DataFrame:
+    """
+    The AR Invoice View: the Reconciled Open AR sheet (this run, projected)
+    joined with the business ledger's allocations by invoice (all runs, by
+    lifecycle stage).  No matching or recalculation - the same data as the
+    bank view, grouped by invoice.  Amount columns are integer cents.
+    """
+    from ar_reconciliation.reporting.invoices import invoice_view
+
+    ar = sheets().get("Reconciled Open AR", pd.DataFrame())
+    allocations = pd.DataFrame(ledger().allocations())
+    return invoice_view(ar, model().aging_detail, allocations)
+
+
+def invoice_trace(invoice: str, receipts: list[str]) -> dict[str, pd.DataFrame]:
+    """Audit trail of one invoice: ledger allocations, ERP posting lines and the receipts' approval records."""
+    key = normalize_text(invoice).upper()  # the ledger's identity format (ledger.store._key)
+    allocations = ledger_allocations()
+    if not allocations.empty:
+        allocations = allocations[(allocations["Invoice"].astype(str).str.upper() == key)
+                                  & (allocations["Kind"] != "FEE")]
+    postings = pd.DataFrame(ledger().query(
+        "SELECT l.batch_id AS 'Batch', l.status AS 'Line Status', l.erp_reference AS 'ERP Reference', "
+        "l.attempts AS 'Attempts', a.receipt_id AS 'Receipt', a.kind AS 'Kind', a.currency AS 'Currency', "
+        "a.amount_cents / 100.0 AS 'Amount', a.posting_key AS 'Posting Key', l.updated_at AS 'Updated At' "
+        "FROM posting_lines l JOIN allocations a USING (allocation_id) WHERE a.invoice_id = ? "
+        "ORDER BY l.updated_at", (key,)))
+    records = sheets().get("Approval Records", pd.DataFrame())
+    wanted = {normalize_key(r) for r in receipts}
+    if not records.empty and "Bank Transaction ID" in records:
+        records = records[records["Bank Transaction ID"].apply(normalize_key).isin(wanted)]
+    return {"allocations": allocations, "postings": postings, "approvals": records}
+
+
 def confirm_receipt(txn: str, reason: str) -> tuple[bool, str]:
     from ar_reconciliation.ledger import LedgerError
 
