@@ -5,7 +5,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from ar_reconciliation.reporting.invoices import invoice_summary
+from ar_reconciliation.reporting.invoices import invoice_summary, overall_summary
 
 from app.ui import charts, layout, services
 from app.ui import components as c
@@ -73,50 +73,107 @@ if not ledger_rows.empty:
         c.kpi("Posting Failed", fmt.count(failed), "Retry on the Posting page" if failed else "No failed postings")
 
 # --- AR Invoice Summary: the same allocations, grouped by invoice -----------------------
+# Two scopes, never mixed: Overall (all runs, cumulative) and Current Run.  Both
+# come from services.ar_invoices(), the same frame as the Reconciliation page's
+# AR Invoices tab, so every figure traces to invoice-level rows there.
 st.write("")
 st.markdown("### AR Invoice Summary")
-ar_summary = invoice_summary(services.ar_invoices())
-if ar_summary.empty:
+ar_view = services.ar_invoices()
+overall = overall_summary(ar_view)
+current = invoice_summary(ar_view)
+if overall.empty:
     st.caption("This run has no AR invoices.")
 else:
-    def by_currency(column: str) -> list[str]:
-        return [fmt.money(v, cur, cents=True) for cur, v in zip(ar_summary["Currency"], ar_summary[column])]
+    def money(frame: pd.DataFrame, column: str) -> list[str]:
+        return [fmt.money(v, cur, cents=True) for cur, v in zip(frame["Currency"], frame[column])]
 
-    def rates(column: str) -> list[str]:
-        return [f"{cur} {fmt.pct(v)}" for cur, v in zip(ar_summary["Currency"], ar_summary[column])]
+    def rates(frame: pd.DataFrame, column: str) -> list[str]:
+        return [f"{cur} {fmt.pct(v)}" for cur, v in zip(frame["Currency"], frame[column])]
 
-    ar_row = st.columns(4)
-    with ar_row[0]:
-        c.kpi("Open Invoices in Scope", fmt.count(int(ar_summary["Invoices in Scope"].sum())),
-              f"{int(ar_summary['Fully Cleared'].sum())} fully · {int(ar_summary['Partially Cleared'].sum())} "
-              f"partially cleared · {int(ar_summary['Uncleared'].sum())} uncleared (projected)")
-    with ar_row[1]:
-        c.kpi("Invoice Clearance Rate (Count)", rates("Count Clearance Rate"),
-              "Fully cleared ÷ invoices in scope, per currency (projected)")
-    with ar_row[2]:
-        c.kpi("AR Clearance Rate (Amount)", rates("Amount Clearance Rate"),
-              "(Cash applied + authorized adjustments) ÷ beginning open AR (projected)")
-    with ar_row[3]:
-        c.kpi("Remaining AR (Projected)", by_currency("Projected Remaining AR"),
-              "Before posting; not ERP clearance")
-    table = ar_summary.copy()
-    money_columns = [col for col in table.columns if col not in (
-        "Currency", "Invoices in Scope", "Fully Cleared", "Partially Cleared", "Uncleared", "Count Clearance Rate",
-        "Amount Clearance Rate", "Previously Allocated Invoices", "Credit Balance Invoices")]
-    for col in money_columns:
-        table[col] = table[col] / 100
-    with st.expander("AR invoice clearance by currency and lifecycle stage", expanded=False):
+    def counts(frame: pd.DataFrame, column: str) -> list[str]:
+        return [f"{cur} {int(v):,}" for cur, v in zip(frame["Currency"], frame[column])]
+
+    total = lambda frame, column: int(frame[column].sum())
+
+    st.markdown("**Overall (all runs, projected before ERP posting)**")
+    o1 = st.columns(4)
+    with o1[0]:
+        c.kpi("Total Invoices", fmt.count(total(overall, "Total Invoices")),
+              f"{total(overall, 'Overall Fully Cleared')} fully · {total(overall, 'Overall Partially Cleared')} "
+              f"partially cleared · {total(overall, 'Overall Uncleared')} uncleared")
+    with o1[1]:
+        c.kpi("Previously Allocated", fmt.count(total(overall, "Invoices with Prior Allocation")),
+              f"{total(overall, 'Previously Fully Allocated')} in full by earlier runs; overlaps the statuses, "
+              "not a separate category")
+    with o1[2]:
+        c.kpi("Overall Clearance Rate", rates(overall, "Overall Amount Clearance Rate"),
+              "(Earlier-run + this-run allocations) ÷ open AR at import, per currency")
+    with o1[3]:
+        c.kpi("Overall Remaining AR", money(overall, "Overall Remaining AR"), "Projected; not ERP clearance")
+
+    st.markdown("**Current Run**")
+    r1 = st.columns(4)
+    with r1[0]:
+        c.kpi("Invoices in Current Run Scope", counts(current, "Invoices in Scope"),
+              f"{total(current, 'Fully Cleared')} fully · {total(current, 'Partially Cleared')} partially cleared · "
+              f"{total(current, 'Uncleared')} uncleared this run")
+    with r1[1]:
+        c.kpi("Current Run Clearance Rate",
+              [f"{cur} {fmt.pct(n)} by count · {fmt.pct(a)} by amount" for cur, n, a in
+               zip(current["Currency"], current["Count Clearance Rate"], current["Amount Clearance Rate"])],
+              "Fully cleared ÷ scope; (cash + authorized adjustments) ÷ beginning open AR")
+    with r1[2]:
+        c.kpi("Beginning Open AR This Run", money(current, "Beginning Open AR (This Run)"),
+              "Open at import minus earlier-run allocations")
+    with r1[3]:
+        c.kpi("Projected Remaining AR This Run", money(current, "Projected Remaining AR"),
+              "After this run's cash and authorized adjustments")
+    r2 = st.columns(4)
+    with r2[0]:
+        c.kpi("Cash Applied This Run", money(current, "Cash Applied (This Run)"), "To invoices in this run's scope")
+    with r2[1]:
+        c.kpi("Authorized Adjustments This Run", money(current, "Authorized Adjustments (This Run)"),
+              "Non-cash; reduce AR, not cash collected")
+    with r2[2]:
+        c.kpi("Confirmed Not Posted (Ledger)", money(overall, "Confirmed Cash - Not Posted (Ledger)"),
+              "Allocation history: reserved, awaiting posting")
+    with r2[3]:
+        c.kpi("Posted to ERP (Ledger)", money(overall, "Posted Cash (ERP)"), "Posting status is independent")
+
+    def amounts(frame: pd.DataFrame, keep: tuple[str, ...]) -> tuple[pd.DataFrame, list[str]]:
+        table = frame.copy()
+        money_columns = [col for col in table.columns if col != "Currency" and col not in keep]
+        for col in money_columns:
+            table[col] = table[col] / 100
+        return table, money_columns
+
+    with st.expander("AR invoice clearance by currency: overall and current run", expanded=False):
+        table, money_columns = amounts(overall, (
+            "Total Invoices", "Overall Fully Cleared", "Overall Partially Cleared", "Overall Uncleared",
+            "Credit Balance Invoices", "No Open Balance Invoices", "Invoices with Prior Allocation",
+            "Previously Fully Allocated", "Overall Count Clearance Rate", "Overall Amount Clearance Rate"))
+        st.markdown("**Overall (all runs)**")
+        st.dataframe(table, hide_index=True, use_container_width=True, column_config={
+            **{col: c.money_col(col) for col in money_columns},
+            "Overall Count Clearance Rate": c.pct_col("Overall Count Clearance Rate"),
+            "Overall Amount Clearance Rate": c.pct_col("Overall Amount Clearance Rate"),
+        })
+        table, money_columns = amounts(current, (
+            "Invoices in Scope", "Fully Cleared", "Partially Cleared", "Uncleared", "Count Clearance Rate",
+            "Amount Clearance Rate", "Previously Allocated Invoices", "Credit Balance Invoices"))
+        st.markdown("**Current run**")
         st.dataframe(table, hide_index=True, use_container_width=True, column_config={
             **{col: c.money_col(col) for col in money_columns},
             "Count Clearance Rate": c.pct_col("Count Clearance Rate"),
             "Amount Clearance Rate": c.pct_col("Amount Clearance Rate"),
         })
-        st.caption("Scope: invoices with a positive balance open for this run. Previously Allocated invoices (and "
-                   "their earlier-run allocations) and credit balances are outside both numerator and denominator "
-                   "and are shown separately. **This Run** figures are projected (before posting). **Ledger** "
-                   "figures are by lifecycle stage across runs: Proposed (not reserved), Confirmed - Not Posted, "
-                   "Posted (ERP); each allocation is in exactly one stage. Authorized adjustments reduce AR but are "
-                   "not cash collected: the Cash Application Rate (bank side) excludes them. Amounts are never "
+        st.caption("**Overall** compares each invoice's open amount at import with everything allocated so far "
+                   "(earlier runs and this run); its statuses add up to Total Invoices, and Tie-out Difference "
+                   "(open AR - earlier allocations - this-run cash - adjustments - remaining) must be 0. "
+                   "**Current run** covers only the balance still open for this run: invoices that earlier runs "
+                   "allocated in full are outside its scope (Previously Allocated). Previously Allocated is "
+                   "allocation history, not a clearance status, and overlaps the overall statuses. All figures "
+                   "are projected before ERP posting; posting status is shown separately. Amounts are never "
                    "added across currencies.")
 
 st.write("")

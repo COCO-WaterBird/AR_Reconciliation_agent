@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from ar_reconciliation.core.text_safety import csv_safe
-from ar_reconciliation.reporting.invoices import AR_STATUSES, POSTING_STATUSES
+from ar_reconciliation.reporting.invoices import AR_STATUSES, OVERALL_STATUSES, POSTING_STATUSES
 
 from app.ui import components as c
 from app.ui import fmt, services
@@ -23,17 +23,27 @@ def render(run_id: str) -> None:
     if view.empty:
         st.info("This run has no AR invoices.")
         return
-    st.caption("**AR Status (Projected)** is this run's result before posting: opening balance for this run minus "
-               "cash applied and authorized adjustments. It is not ERP clearance. Ledger columns show each "
-               "allocation's lifecycle stage across runs; only **Posted (ERP)** amounts are in the ERP.")
+    st.caption("**AR Status (Overall)** is the invoice's cumulative position: open amount at import against "
+               "everything allocated so far (earlier runs and this run). **AR Status (Projected)** is this run's "
+               "result on the balance still open for it; *Previously Allocated* there means earlier runs allocated "
+               "the whole amount. Both are projected before posting, not ERP clearance. Ledger columns show each "
+               "allocation's lifecycle stage; only **Posted (ERP)** amounts are in the ERP.")
 
-    counts = view["AR Status (Projected)"].value_counts()
-    options = ["All Invoices"] + [s for s in AR_STATUSES if counts.get(s, 0)]
+    basis = st.radio("Status basis", ["Overall (all runs)", "Current run"], horizontal=True, key="ar_basis",
+                     help="Overall matches the Overview's Overall Invoice Summary; Current run matches its "
+                          "Current Run Summary.")
+    status_column, statuses = (("AR Status (Overall)", OVERALL_STATUSES) if basis.startswith("Overall")
+                               else ("AR Status (Projected)", AR_STATUSES))
+    counts = view[status_column].value_counts()
+    options = ["All Invoices"] + [s for s in statuses if counts.get(s, 0)]
     labels = [f"{o} ({len(view) if o == 'All Invoices' else int(counts[o])})" for o in options]
-    chosen = st.segmented_control("AR Status", labels, default=labels[0], key="ar_view", label_visibility="collapsed")
+    chosen = st.segmented_control("AR Status", labels, default=labels[0], key=f"ar_view_{status_column}",
+                                  label_visibility="collapsed")
     status = (chosen or labels[0]).rsplit(" (", 1)[0]
+    if status not in options:
+        status = "All Invoices"
 
-    filters = st.columns([3, 1.2, 1.5, 1.2])
+    filters = st.columns([3, 1.2, 1.5, 1.2, 1.4])
     search = filters[0].text_input("Search", placeholder="Search by invoice, customer or receipt ID",
                                    label_visibility="collapsed", key="ar_search")
     currency = filters[1].selectbox("Currency", ["All Currencies"] + sorted(view["Currency"].unique()),
@@ -41,8 +51,11 @@ def render(run_id: str) -> None:
     posting = filters[2].selectbox("Posting Status", ["All Posting Statuses"] + list(POSTING_STATUSES),
                                    label_visibility="collapsed", key="ar_posting")
     disputed = filters[3].checkbox("Disputed / On Hold only", key="ar_disputed")
+    prior_only = filters[4].checkbox(f"Previously allocated only ({int((view['Prior Allocation'] != '').sum())})",
+                                     key="ar_prior", help="Invoices with allocations from earlier runs (in full "
+                                                          "or in part). Overlaps the statuses.")
 
-    frame = view if status == "All Invoices" else view[view["AR Status (Projected)"] == status]
+    frame = view if status == "All Invoices" else view[view[status_column] == status]
     if search:
         needle = search.strip().lower()
         haystack = frame[["Invoice Number", "Customer Name", "ERP Customer ID", "Related Receipt IDs"]].astype(str)
@@ -53,6 +66,8 @@ def render(run_id: str) -> None:
         frame = frame[frame["Posting Status"] == posting]
     if disputed:
         frame = frame[frame["Disputed / On Hold"] == "Yes"]
+    if prior_only:
+        frame = frame[frame["Prior Allocation"] != ""]
 
     display = frame.copy()
     for column in MONEY:
@@ -75,7 +90,10 @@ def render(run_id: str) -> None:
                                  "Projected Remaining", width=150,
                                  help="Opening balance for this run - cash applied - authorized adjustments. "
                                       "Projected: not yet posted to the ERP."),
-                             "AR Status (Projected)": st.column_config.TextColumn("AR Status (Projected)", width=150),
+                             "AR Status (Projected)": st.column_config.TextColumn("AR Status (This Run)", width=150),
+                             "AR Status (Overall)": st.column_config.TextColumn("AR Status (Overall)", width=150),
+                             "Prior Allocation": st.column_config.TextColumn(
+                                 "Prior Allocation", width=110, help="Full / Partial: allocated by earlier runs."),
                              "Posting Status": st.column_config.TextColumn("Posting Status", width=150),
                              "Related Receipt IDs": st.column_config.TextColumn("Related Receipts", width=200),
                          })
@@ -103,7 +121,9 @@ def _detail(row: pd.Series) -> None:
                 ("Cash Applied", fmt.money(row["Cash Applied (This Run)"], cur)),
                 ("Authorized Adjustments", fmt.money(row["Authorized Adjustments (This Run)"], cur)),
                 ("Projected Remaining", fmt.money(row["Projected Remaining Balance"], cur)),
-                ("AR Status (Projected)", row["AR Status (Projected)"]),
+                ("AR Status (This Run)", row["AR Status (Projected)"]),
+                ("AR Status (Overall)", row["AR Status (Overall)"]),
+                ("Prior Allocation", row["Prior Allocation"] or "None"),
                 ("Aging Bucket", fmt.text(row["Aging Bucket"], "Not Open")),
             ])
         with b:

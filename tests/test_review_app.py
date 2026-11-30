@@ -159,3 +159,30 @@ def test_reconciliation_has_bank_and_ar_tabs_from_the_same_data(monkeypatch):
         .groupby("Currency")["c"].sum()
     for _, row in expected.iterrows():
         assert int(applied.get(row["Currency"], 0)) == int(row["Cash Applied (This Run)"]), row["Currency"]
+
+
+def test_overview_and_reconciliation_ar_scopes_agree_after_a_repeated_run(monkeypatch):
+    """Second run of the same data: Overview's overall and current-run AR figures match the AR Invoices tab."""
+    from ar_reconciliation.reporting.invoices import invoice_summary, overall_summary
+
+    at = start(monkeypatch, "Use Demo Data")
+    at.switch_page("views/data_import.py").run()
+    button(at, "Run Reconciliation").click().run()                        # repeated run, same workspace
+    assert not at.exception, at.exception
+    at.switch_page("views/reconciliation.py").run()
+    assert not at.exception, at.exception
+    view = next(df.value for df in at.dataframe if "AR Status (Overall)" in df.value)
+    assert at.radio(key="ar_basis").value == "Overall (all runs)"
+    at.switch_page("views/overview.py").run()
+    assert not at.exception, at.exception
+    tables = [df.value for df in at.dataframe]
+    overall = next(t for t in tables if "Overall Remaining AR" in t)
+    current = next(t for t in tables if "Count Clearance Rate" in t and "Invoices in Scope" in t)
+    assert int(overall["Total Invoices"].sum()) == len(view)
+    for status in ("Fully Cleared", "Partially Cleared", "Uncleared"):
+        assert int(overall[f"Overall {status}"].sum()) == int((view["AR Status (Overall)"] == status).sum())
+        assert int(current[status].sum()) == int((view["AR Status (Projected)"] == status).sum())
+    assert int(overall["Invoices with Prior Allocation"].sum()) == int((view["Prior Allocation"] != "").sum())
+    assert (overall["Tie-out Difference"] == 0).all()
+    assert int((view["Prior Allocation"] != "").sum()) > 0                 # the second run sees run 1's allocations
+    assert list(overall["Currency"]) == list(current["Currency"])
