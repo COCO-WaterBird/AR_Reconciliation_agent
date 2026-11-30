@@ -53,6 +53,8 @@ def test_data_source_offers_upload_and_demo_only(monkeypatch):
     assert not at.exception
     assert list(at.radio(key="data_source").options) == ["Upload My Files", "Use Demo Data"]
     assert at.radio(key="data_source").value == "Use Demo Data"
+    page = " ".join(m.value for m in at.markdown)
+    assert "sources ready" not in page and "All sources validated" not in page and "imp-ready" not in page
 
 
 def test_no_enrichment_impact_page_or_route():

@@ -83,31 +83,9 @@ st.markdown(
 for warning in scope["warnings"]:
     st.warning(f"Scope check: {warning}")
 
-# --- Readiness -------------------------------------------------------------------------------
-required_ready = sum(1 for role in REQUIRED if role in checks and checks[role].ok)
-optional_ready = sum(1 for d in details.values() if d.status != "Invalid")
-total = len(REQUIRED) + len(details)
-ready_count = required_ready + optional_ready
-notes = []
+# Inputs the run bar and the system data table need (validation itself is unchanged).
 missing_uploads = [role for role in REQUIRED if role not in checks]
-if missing_uploads:
-    notes.append(f"{len(missing_uploads)} upload{'s' if len(missing_uploads) > 1 else ''} missing")
-invalid = [role for role, ch in checks.items() if not ch.ok] + [k for k, d in details.items() if d.status == "Invalid"]
-if invalid:
-    notes.append(f"{len(invalid)} file{'s' if len(invalid) > 1 else ''} invalid")
 remittance = details.get("Remittance Advice")
-if remittance and remittance.issues:
-    n = len(remittance.issues)
-    notes.append(f"{n} remittance record{'s need' if n > 1 else ' needs'} review")
-if not details:
-    notes.append("no system data (optional)")
-pct = int(100 * ready_count / total) if total else 0
-st.markdown(
-    f'<div class="imp-ready"><div class="top"><b>{ready_count} of {total} sources ready</b>'
-    f'<span class="muted">{fmt.esc(" · ".join(notes) or "All sources validated")}</span></div>'
-    f'<div class="bar"><div style="width:{pct}%"></div></div></div>',
-    unsafe_allow_html=True,
-)
 
 
 # --- Files to upload -------------------------------------------------------------------------
