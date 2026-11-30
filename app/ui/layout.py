@@ -30,7 +30,7 @@ def workflow_statuses() -> list[tuple[str, str]]:
         return [("Data Import", "Not Started"), ("Processing", "Not Started"),
                 ("Financial Controls", "Not Evaluated"), ("AI Investigation", "Not Started"),
                 ("Exception Review", "Not Started"), ("Approval", "Not Started"),
-                ("ERP Posting", "Not Integrated")]
+                ("ERP Posting", "Not Started")]
     model = services.model()
     review = services.sheets().get("AI Exception Review")
     investigated = review is not None and not review.empty

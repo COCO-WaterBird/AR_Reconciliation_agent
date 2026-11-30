@@ -241,7 +241,7 @@ def build_report_model(sheets: dict[str, pd.DataFrame], config: ReportingConfig 
         config=config, statuses=statuses, metrics=metrics, controls=matrix,
         processing_status="Completed" if not bank.empty else "No Data",
         control_status=overall_control_status(matrix), review_status=review_text,
-        posting_status="Not Integrated (no ERP/GL posting)",
+        posting_status="Tracked in the business ledger (Posting page), not in this workbook",
         exceptions=exceptions, exception_summary=exception_summary(exceptions),
         root_causes=root_cause_summary(exceptions), queue=review_queue(exceptions),
         aging_detail=detail, aging_summary=aging, customer_risk=customer_risk(detail, exceptions, config),

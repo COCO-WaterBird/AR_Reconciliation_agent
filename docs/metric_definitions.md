@@ -17,7 +17,7 @@ applied to the controls, which are evaluated in original currency.
 |---|---|---|
 | Match Status | Fully Matched, Partially Matched, Unmatched, Refund / Reversal, Previously Reconciled | Mutually exclusive; counts add up to all receipts. |
 | Review Status | Pending Review, Approved, Approved - Not Yet Applied, Rejected, More Evidence Requested, Not Required | Only decisions recorded in the AI Exception Review sheet count. Independent of Match Status. |
-| Posting Status | Not Posted (ERP/GL Not Integrated) | The project has no ERP or GL connection. |
+| Posting Status | Tracked in Business Ledger (Posting page) | The result workbook records no posting. Posting to the mock ERP is tracked per allocation in the business ledger: Not Ready, Ready to Post, Posting in Progress, Posted, Posting Failed (Posting page; AR Invoices tab per invoice). |
 
 ## Workflow statuses (dashboard header)
 
@@ -26,7 +26,7 @@ applied to the controls, which are evaluated in original currency.
 | Processing Status | Completed when the run produced a result workbook. |
 | Financial Control Status | Passed / Passed with Warnings / Failed, from the Control Reconciliation matrix. |
 | Exception Review Status | Pending (N receipts) while any receipt awaits a decision or application; Completed once all decided. |
-| Posting Status | Not Integrated (no ERP/GL posting). |
+| Posting Status | Excel package: tracked in the business ledger (Posting page), not in this workbook. App header: from the ledger (Not Started, Pending (N ready), Completed (N posted, Mock ERP), Failed (N receipts)). |
 
 A PASS on the controls means the books tie to the cent. It does not mean every receipt is
 matched, every exception resolved, or anything posted.
