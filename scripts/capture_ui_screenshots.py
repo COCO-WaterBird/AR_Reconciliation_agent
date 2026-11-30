@@ -14,6 +14,7 @@ Requires the optional 'playwright' package and an installed Chrome.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -37,8 +38,13 @@ def main() -> int:
         tall = 2300
 
         def settle(ms: int = 2500) -> None:
+            # Long operations (a run through the ledger, a batch investigation)
+            # show a spinner; wait until the app is idle, not a fixed time.
             page.wait_for_timeout(ms)
-            page.wait_for_function("() => !document.querySelector('[data-testid=\"stStatusWidget\"]')", timeout=120000)
+            page.wait_for_function(
+                "() => !document.querySelector('[data-testid=\"stStatusWidget\"]')"
+                " && !document.querySelector('[data-testid=\"stSpinner\"]')", timeout=600000)
+            page.wait_for_timeout(800)
 
         def nav(name: str) -> None:
             page.locator("[data-testid='stSidebarNav'] a", has_text=name).first.click()
@@ -65,6 +71,15 @@ def main() -> int:
     return 0
 
 
+def run_finished(page) -> None:
+    """Wait for the reconciliation run itself (it can take minutes), not a fixed time."""
+    running = page.get_by_text("Running the reconciliation engine...")
+    running.wait_for(state="visible", timeout=30000)
+    running.wait_for(state="hidden", timeout=600000)
+    # The Overview builds its report model on first view after a run.
+    page.wait_for_selector(".kpi", timeout=600000)
+
+
 def run_flow(page, args, settle, nav, shot) -> None:
     if True:
         page.goto(args.url, wait_until="networkidle")
@@ -79,14 +94,15 @@ def run_flow(page, args, settle, nav, shot) -> None:
         nav("Data Import")
         shot("01_data_import")
         page.get_by_role("button", name="Run Reconciliation").click()
-        settle(9000)
+        run_finished(page)
+        settle()
         shot("02_overview")
 
         nav("Reconciliation")
         shot("03_reconciliation", full=False)
 
         nav("Exception Workbench")
-        page.get_by_role("button", name="Analyze All Pending").click()
+        page.get_by_role("button", name=re.compile(r"^Analyze Pending in View")).click()
         settle(12000)
         shot("04_workbench")
 
@@ -124,7 +140,7 @@ def run_flow(page, args, settle, nav, shot) -> None:
         settle(1500)
         shot("11_policy_eligible")
 
-        for name, label in (("12_controls", "Financial Controls"), ("13_reports", "Reports"),
+        for name, label in (("12_controls", "Financial Controls"), ("16_posting", "Posting"), ("13_reports", "Reports"),
                             ("14_audit", "Audit History"), ("15_settings", "Settings")):
             nav(label)
             shot(name)
@@ -144,7 +160,8 @@ def run_enriched_flow(page, args, settle, nav, shot) -> None:
     settle()
     shot("20_enriched_import")
     page.get_by_role("button", name="Run Reconciliation").click()
-    settle(20000)
+    run_finished(page)
+    settle()
 
     nav("Reconciliation")
     shot("22_reconciliation_evidence_source", full=False)

@@ -1,8 +1,9 @@
 """
-Generate the README images.
+Generate the README results chart.
 
-The images are built from a real run of the reconciliation engine, so the
-numbers in them are the numbers the project actually produces.  Re-running
+The chart is built from a real run of the reconciliation engine, so the
+numbers in it are the numbers the project actually produces.  The
+architecture and approval diagrams are Mermaid diagrams in the README.  Re-running
 this script after a change refreshes the pictures.
 
 Usage::
@@ -12,7 +13,6 @@ Usage::
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -90,77 +90,6 @@ def load_data() -> dict[str, object]:
 
 
 # --- 1. Architecture -------------------------------------------------------
-
-
-def draw_architecture(path: Path) -> None:
-    """The data flow, from source workbooks to a human approval."""
-    fig = plt.figure(figsize=(13.5, 5.2), dpi=110)
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.set_xlim(0, 100)
-    ax.set_ylim(0, 40)
-    ax.axis("off")
-
-    ax.text(
-        2, 36.5, "Deterministic Engine, AI Advisor",
-        fontsize=23, fontweight="bold", color="#ffffff", va="top",
-    )
-    ax.text(
-        2, 32.8,
-        "North America AR Cash Application & Reconciliation Agent",
-        fontsize=12.5, color=MUTED, va="top",
-    )
-    ax.plot([2, 8], [30.6, 30.6], color=BLUE, lw=2.6, solid_capstyle="round")
-
-    boxes = [
-        (2.0, 6.0, "Source Data", CARD, BLUE,
-         ["Bank Cash Receipts", "Open AR Detail", "read-only, never written"]),
-        (19.0, 12.5, "Deterministic Engine", "#123a30", GREEN,
-         ["Invoice memo extraction", "Customer / currency validation",
-          "Exact amount match", "Subset-sum combination",
-          "Partial & residual handling", "Bank fee processing"]),
-        (42.5, 8.0, "Auto Reconciled", "#123a30", GREEN,
-         ["136 receipts matched", "158 AR invoice rows", "$709,365.05 applied"]),
-        (60.5, 11.0, "AI Exception Agent", "#3a2418", AMBER,
-         ["Classifies exception type", "Explains root cause",
-          "Recommends action & GL posting", "Advisory only - never decides"]),
-        (83.0, 8.0, "Human Approval", "#3d1636", PINK,
-         ["Reviewer sets", "Approval = APPROVE", "Cash moves only here"]),
-    ]
-
-    arrow_y = 18.0
-    for x, w, title, fill, edge, lines in boxes:
-        height = 5.0 + 2.0 * len(lines)
-        y = arrow_y - height / 2
-        patch = FancyBboxPatch(
-            (x, y), w, height,
-            boxstyle="round,pad=0,rounding_size=1.1",
-            linewidth=1.4, edgecolor=edge, facecolor=fill, zorder=2,
-        )
-        ax.add_patch(patch)
-        ax.text(x + 1.1, y + height - 2.0, title, fontsize=11.5,
-                fontweight="bold", color=TEXT, va="top", zorder=3)
-        for i, line in enumerate(lines):
-            ax.text(x + 1.1, y + height - 5.0 - i * 2.0, line, fontsize=9.4,
-                    color=MUTED, va="top", zorder=3)
-        if x + w < 100:
-            ax.annotate(
-                "", xy=(x + w + 8.5, arrow_y), xytext=(x + w + 1.5, arrow_y),
-                arrowprops=dict(arrowstyle="-|>", color=edge, lw=2.0,
-                                mutation_scale=16),
-            )
-
-    ax.text(
-        2, 6.5,
-        "136 matched     64 exceptions     control difference $0.00",
-        fontsize=11, color=GREEN, va="top",
-    )
-    ax.text(
-        98, 6.5, "Accounting deterministic - AI assistive - Human decides",
-        fontsize=10.5, color=BLUE, va="top", ha="right",
-    )
-
-    fig.savefig(path)
-    plt.close(fig)
 
 
 # --- 2. Run results --------------------------------------------------------
@@ -258,80 +187,12 @@ def draw_results(path: Path, data: dict[str, object]) -> None:
 # --- 3. Approval workflow --------------------------------------------------
 
 
-def draw_workflow(path: Path, data: dict[str, object]) -> None:
-    """The human-in-the-loop approval gate."""
-    fig = plt.figure(figsize=(13.5, 4.6), dpi=110)
-    ax = fig.add_axes([0, 0, 1, 1])
-    ax.set_xlim(0, 100)
-    ax.set_ylim(0, 34)
-    ax.axis("off")
-
-    ax.text(2, 31.5, "The AI advises. A human decides.",
-            fontsize=20, fontweight="bold", color="#ffffff", va="top")
-    ax.text(2, 27.8,
-            "No cash moves until a reviewer sets Approval = APPROVE",
-            fontsize=11.5, color=MUTED, va="top")
-
-    steps = [
-        (2.0, 17.0, "AI Exception Review", "#3a2418", AMBER,
-         "64 receipts, one row each",
-         ["Exception type & root cause", "Recommended action", "Proposed GL posting",
-          "Approval  =  <blank>"]),
-        (28.0, 15.0, "Human Review", "#3d1636", PINK,
-         "The reviewer works the sheet",
-         ["Reads the explanation", "Checks the candidates", "Sets Approval = APPROVE"]),
-        (51.0, 17.0, "Apply to AR", "#123a30", GREEN,
-         "--apply-approved re-runs",
-         ["Only APPROVE rows are applied", "Control totals re-checked",
-          "Difference must stay $0.00"]),
-        (78.0, 20.0, "Output", "#1c3050", BLUE,
-         "Reconciled Open AR",
-         ["Applied Amount written back", "Residual left open",
-          "Audit trail preserved"]),
-    ]
-
-    for x, w, title, fill, edge, caption, lines in steps:
-        height = 8.0 + 1.9 * len(lines)
-        y = 12.0
-        ax.add_patch(FancyBboxPatch(
-            (x, y), w, height, boxstyle="round,pad=0,rounding_size=1.1",
-            linewidth=1.4, edgecolor=edge, facecolor=fill, zorder=2,
-        ))
-        ax.text(x + 1.0, y + height - 1.6, title, fontsize=11.5,
-                fontweight="bold", color=TEXT, va="top", zorder=3)
-        ax.text(x + 1.0, y + height - 3.8, caption, fontsize=9.2,
-                color=edge, va="top", zorder=3, style="italic")
-        for i, line in enumerate(lines):
-            ax.text(x + 1.0, y + height - 6.2 - i * 1.9, line, fontsize=9.3,
-                    color=MUTED, va="top", zorder=3)
-        if x + w < 100:
-            ax.annotate(
-                "", xy=(x + w + 6.0, y + height / 2),
-                xytext=(x + w + 1.0, y + height / 2),
-                arrowprops=dict(arrowstyle="-|>", color=MUTED, lw=1.8,
-                                mutation_scale=14),
-            )
-
-    ax.text(2, 8.0,
-            "Validator: caps proposed amounts, downgrades confidence that a human has not approved",
-            fontsize=10, color=MUTED, va="top")
-    ax.text(98, 8.0, "Audit trail: AI Exception Review + AI Exception Log sheets",
-            fontsize=10, color=BLUE, va="top", ha="right")
-
-    fig.savefig(path)
-    plt.close(fig)
-
-
 def main() -> int:
     IMAGE_DIR.mkdir(parents=True, exist_ok=True)
     data = load_data()
 
-    draw_architecture(IMAGE_DIR / "architecture.png")
     draw_results(IMAGE_DIR / "results.png", data)
-    draw_workflow(IMAGE_DIR / "approval-workflow.png", data)
-
-    for name in ("architecture.png", "results.png", "approval-workflow.png"):
-        print(f"Wrote {IMAGE_DIR / name}")
+    print(f"Wrote {IMAGE_DIR / 'results.png'}")
     return 0
 
 
