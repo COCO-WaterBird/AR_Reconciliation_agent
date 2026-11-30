@@ -88,7 +88,7 @@ class TestStatusesAndMetrics:
         statuses = receipt_statuses(bank)
         assert statuses.loc[0, "Match Status"] == "Fully Matched"
         assert statuses.loc[0, "Review Status"] == "Pending Review"
-        assert statuses.loc[0, "Posting Status"].startswith("Not Posted")
+        assert statuses.loc[0, "Posting Status"] == "Tracked in Business Ledger (Posting page)"  # the workbook records no posting
 
     def test_review_status_comes_only_from_recorded_decisions(self):
         # "Approved" needs the application in the current result (A1); a stored
@@ -331,6 +331,18 @@ class TestWorkbook:
         excel = pd.ExcelFile(result_path)
         for name in excel.sheet_names:
             pd.read_excel(excel, name)
+
+    def test_posting_status_points_to_the_ledger_not_to_a_missing_erp(self, result_path):
+        """The ERP posting module exists; the workbook must not claim it is not integrated."""
+        workbook = load_workbook(result_path, read_only=True)
+        for ws in workbook.worksheets:
+            for row in ws.iter_rows(values_only=True):
+                for value in row:
+                    if isinstance(value, str):
+                        assert "Not Integrated" not in value and "ERP/GL" not in value, (ws.title, value)
+        metadata = dict(pd.read_excel(result_path, sheet_name="Run Metadata & Configuration").iloc[:, :2].values)
+        assert metadata["Posting Status"] == "Tracked in the business ledger (Posting page), not in this workbook"
+        assert metadata["Posting Status (receipts)"] == "Tracked in Business Ledger (Posting page)"
 
     def test_empty_dataset(self, tmp_path):
         path = tmp_path / "empty.xlsx"

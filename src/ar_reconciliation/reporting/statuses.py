@@ -23,8 +23,9 @@ report therefore classifies every receipt three times, independently:
   never counts.  An approval that no longer matches its proposal or the
   current batch (core/approvals.py) is ``Pending Review`` again.
 
-* **Posting Status** - the project has no ERP / GL connection, so every
-  receipt is ``Not Posted (ERP/GL Not Integrated)``.
+* **Posting Status** - not recorded in the result workbook.  Posting is
+  tracked per allocation in the business ledger (Posting page), so every
+  receipt here reads ``Tracked in Business Ledger (Posting page)``.
 
 Amounts are integer cents throughout.
 """
@@ -65,7 +66,10 @@ REVIEW_STATUSES = (
     "Deferred - Kept Unapplied",
     "Not Required",
 )
-POSTING_STATUS = "Not Posted (ERP/GL Not Integrated)"
+#: The workbook is a reconciliation snapshot: it records no posting.  Posting to
+#: the (mock) ERP is tracked per allocation in the business ledger and shown on
+#: the Posting page, so the report points there instead of guessing a state.
+POSTING_STATUS = "Tracked in Business Ledger (Posting page)"
 
 # The receipt views shown on the Reconciliation page and counted on the
 # Overview.  One definition for both pages: every match-status view is an
