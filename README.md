@@ -899,7 +899,7 @@ Enrichment** sheet lists each input with its rows read and used.
 - **G1. Deductions.** The engine applies the cash a remittance states. Any deduction goes to **Proposed Deductions**:
   - It is marked *Authorized* (the code and limit are allowed by the contract) or *Unauthorized*.
   - It is never applied automatically.
-  - A reviewer may approve an authorized deduction. It is then posted once as a non-cash adjustment, with an approval record and an audit event, and the AR roll-forward still ties.
+  - An authorized deduction needs maker-checker approval: an **AR Analyst** submits it and a **different Finance Approver** approves it, with a reason. *Apply Approved Decisions* then records it once in the ledger as a non-cash adjustment, with an approval record and an audit event, and the AR roll-forward still ties. *Confirm Proposed* on the Exception Investigation page cannot confirm a deduction.
   - An unauthorized deduction cannot be approved as an adjustment. The balance stays open for a dispute.
 - **G2. What may drive an automatic match.** Only structured files, and only when:
   - each allocation is no more than the invoice's open balance;
@@ -1028,7 +1028,8 @@ an invariant is kept as a proposal with the reason, never reserved.
   conflict. Engine proposals awaiting review are superseded by the next run.
 - **Reprocess Exceptions** (Exception Workbench): the latest bank file against the mock ERP's *current* open AR.
 - **Review**: approved AI resolutions and deductions are confirmed in the ledger in one transaction, before the
-  workbook is written. A reviewer can also confirm the engine's proposals, withdraw unposted allocations (with a
+  workbook is written. A reviewer can also confirm the engine's cash, fee and rounding proposals (never a discount or
+  deduction, which needs the maker-checker approval above), withdraw unposted allocations (with a
   reason; posted ones never change) or defer a receipt.
 - **Posting** (new page): Ready-to-Post allocations are posted in batches.
   - Each allocation has a stable posting key, and the Mock ERP refuses a key twice and returns the original
@@ -1073,13 +1074,13 @@ The UI workspace (`data/workspace`) is a single-user store.
 
 ## Financial Controls: Authorization, Approval History, Re-runs
 
-**Three separate controls.** These apply to every non-cash adjustment (an early-payment discount or a customer deduction):
+**Three separate controls.** These apply to every early-payment discount and customer deduction, on every path that can record one (the review workbook, *Apply Approved Decisions* and the ledger). Rounding the engine absorbs and bank fees are not authorization items; a reviewer confirms those with *Confirm Proposed* on the Exception Investigation page.
 
 | Control | Question | Where |
 |---|---|---|
 | Contract eligibility | May this adjustment exist at all? | Contract terms, financial policy FP-01..FP-10, deduction authorization |
 | Financial authorization | Has the company authorised it? | An **AR Analyst** submits it (`SUBMIT`); a **different Finance Approver** approves it, with a reason (maker-checker) |
-| Application | Apply only what passed both | The engine applies the cash part on its own; an unauthorised non-cash part is never applied, and its balance stays open |
+| Application | Apply only what passed both | The cash part is applied on its own; an unauthorised discount or deduction is never applied, and its balance stays open. In the ledger it stays *Proposed* (not reserved, not postable): *Confirm Proposed* skips it and refuses when it is all that is pending |
 
 The roles are a **simulated demo control**: the name and role are self-declared in Settings, not authenticated. The checks run in the service layer (`agent/authorization.py`, `workflow.record_decision`, `deductions.record_deduction_decision`), not only in the UI. This is not SSO, IAM or SOX compliance.
 
