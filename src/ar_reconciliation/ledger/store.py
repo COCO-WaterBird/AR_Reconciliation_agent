@@ -56,12 +56,17 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 __all__ = [
-    "KINDS", "NONCASH_KINDS", "RESERVING", "UNPOSTED_RESERVING",
+    "KINDS", "NONCASH_KINDS", "AUTHORIZED_KINDS", "RESERVING", "UNPOSTED_RESERVING",
     "Ledger", "LedgerError", "ReceiptBalance", "default_ledger_path",
 ]
 
 KINDS = ("CASH", "FEE", "DISCOUNT", "DEDUCTION", "ROUNDING", "FX")
 NONCASH_KINDS = ("DISCOUNT", "DEDUCTION", "ROUNDING", "FX")
+# Non-cash adjustments that need financial authorization (E1/G1 maker-checker:
+# an AR Analyst submits, a different Finance Approver approves).  They reach
+# CONFIRMED only through the authorized apply path (record_review/record_reviews
+# from apply_decisions), never through a plain reviewer confirmation.
+AUTHORIZED_KINDS = ("DISCOUNT", "DEDUCTION")
 STATUSES = ("PROPOSED", "CONFIRMED", "READY_TO_POST", "POSTING", "POSTED", "POSTING_FAILED", "CANCELLED")
 RESERVING = ("CONFIRMED", "READY_TO_POST", "POSTING", "POSTED", "POSTING_FAILED")
 UNPOSTED_RESERVING = ("CONFIRMED", "READY_TO_POST", "POSTING", "POSTING_FAILED")
@@ -656,16 +661,33 @@ class Ledger:
         return stored
 
     def confirm_proposals(self, receipt_id: str, reviewer: str, reason: str = "") -> int:
-        """A reviewer confirms the engine's proposals for a receipt (re-checked)."""
+        """
+        A reviewer confirms the engine's proposals for a receipt (re-checked).
+
+        Discount and deduction proposals are NOT confirmed here: they need
+        independent financial authorization and are recorded only by the
+        authorized apply path.  They stay PROPOSED (not reserved).  Raises
+        LedgerError if such proposals are all that is pending.
+        """
         receipt_id = _key(receipt_id)
+        held = f"({','.join('?' * len(AUTHORIZED_KINDS))})"
         with self.transaction() as con:
-            rows = con.execute("SELECT allocation_id, invoice_id FROM allocations WHERE receipt_id = ? AND status = 'PROPOSED'",
-                               (receipt_id,)).fetchall()
+            rows = con.execute("SELECT allocation_id, invoice_id FROM allocations WHERE receipt_id = ? "
+                               f"AND status = 'PROPOSED' AND kind NOT IN {held}",
+                               (receipt_id, *AUTHORIZED_KINDS)).fetchall()
             if not rows:
+                pending = con.execute("SELECT COUNT(*) FROM allocations WHERE receipt_id = ? AND status = 'PROPOSED' "
+                                      f"AND kind IN {held}", (receipt_id, *AUTHORIZED_KINDS)).fetchone()[0]
+                if pending:
+                    raise LedgerError(
+                        f"Cannot confirm: {pending} discount/deduction proposal(s) need independent authorization "
+                        "(an AR Analyst submits, a different Finance Approver approves) and are applied only through "
+                        "Apply Approved Decisions.")
                 return 0
             con.execute("UPDATE allocations SET status = 'CONFIRMED', reviewer = ?, reviewed_at = ?, reason = ?, "
-                        "updated_at = ?, version = version + 1 WHERE receipt_id = ? AND status = 'PROPOSED'",
-                        (reviewer, _now(), reason, _now(), receipt_id))
+                        "updated_at = ?, version = version + 1 WHERE receipt_id = ? AND status = 'PROPOSED' "
+                        f"AND kind NOT IN {held}",
+                        (reviewer, _now(), reason, _now(), receipt_id, *AUTHORIZED_KINDS))
             problems = self._violations(con, {receipt_id}, {r["invoice_id"] for r in rows if r["invoice_id"]})
             if problems:
                 raise LedgerError("Cannot confirm: " + "; ".join(problems) + ".")

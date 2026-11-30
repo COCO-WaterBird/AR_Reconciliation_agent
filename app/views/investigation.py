@@ -232,7 +232,11 @@ if balance is not None:
                                         "Reason": st.column_config.TextColumn(width="medium")})
         reason = st.text_input("Reason (required to withdraw)", key=f"ledger_reason_{txn}")
         b1, b2, _ = st.columns([1.6, 1.8, 3])
-        proposed = 0 if allocations.empty else int((allocations["Status"] == "PROPOSED").sum())
+        from ar_reconciliation.ledger import AUTHORIZED_KINDS
+
+        # Discounts / deductions need maker-checker authorization; this button never confirms them.
+        proposed = 0 if allocations.empty else int(((allocations["Status"] == "PROPOSED")
+                                                    & ~allocations["Kind"].isin(AUTHORIZED_KINDS)).sum())
         unposted = 0 if allocations.empty else int(allocations["Status"].isin(
             ["PROPOSED", "CONFIRMED", "READY_TO_POST", "POSTING_FAILED"]).sum())
         if b1.button(f"Confirm Proposed ({proposed})", disabled=not proposed or not st.session_state.reviewer,
