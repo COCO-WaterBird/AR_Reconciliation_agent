@@ -13,6 +13,22 @@ labelled with its lifecycle stage:
   lifecycle stage (Proposed, Confirmed - Not Posted, Posted to ERP), cash and
   non-cash kept apart.  Bank fees (``FEE``) never reduce an invoice.
 
+Two scopes, never mixed:
+
+* **Current run** - ``AR Status (Projected)``: what this run did to the balance
+  still open for it.  ``Previously Allocated`` there means *outside this run's
+  scope* (earlier runs already allocated the whole open amount); it is a scope
+  marker, not a clearance status.
+* **Overall (all runs)** - ``AR Status (Overall)``: the invoice's cumulative
+  projected position, Open Amount at Import against everything allocated so
+  far (earlier runs + this run).  ``Prior Allocation`` (Full / Partial) flags
+  earlier-run allocations; it overlaps the statuses and is never a category of
+  its own.
+
+Allocation history (ledger stages) and Posting Status are separate dimensions:
+an invoice can be Fully Cleared (projected) while its allocations are still
+Confirmed - Not Posted.
+
 All amounts are integer cents.  Nothing is added across currencies.
 """
 
@@ -24,13 +40,18 @@ from ar_reconciliation.ledger.store import UNPOSTED_RESERVING
 from ar_reconciliation.reporting.metrics import ar_remaining, rate
 from ar_reconciliation.reporting.statuses import cents, text
 
-__all__ = ["AR_STATUSES", "SCOPE_STATUSES", "POSTING_STATUSES", "invoice_status", "invoice_view", "invoice_summary"]
+__all__ = ["AR_STATUSES", "SCOPE_STATUSES", "OVERALL_STATUSES", "POSTING_STATUSES", "invoice_status",
+           "overall_status", "invoice_view", "invoice_summary", "overall_summary"]
 
 AR_STATUSES = ("Fully Cleared", "Partially Cleared", "Uncleared", "Previously Allocated", "Credit Balance")
 #: Invoices with a positive balance open for this run: the clearance-rate scope.
 SCOPE_STATUSES = ("Fully Cleared", "Partially Cleared", "Uncleared")
+#: Cumulative (all runs) status; "No Open Balance" = zero Open Amount at import.
+OVERALL_STATUSES = ("Fully Cleared", "Partially Cleared", "Uncleared", "Credit Balance", "No Open Balance")
 POSTING_STATUSES = ("Not Confirmed", "Proposed Only", "Confirmed - Not Posted", "Partially Posted", "Posted",
                     "Posting Failed")
+_LEDGER_COLUMNS = ("Proposed Cash (Ledger)", "Confirmed Cash - Not Posted (Ledger)", "Posted Cash (ERP)",
+                   "Confirmed Non-cash - Not Posted (Ledger)", "Posted Non-cash (ERP)")
 _NONCASH = ("DISCOUNT", "DEDUCTION", "ROUNDING", "FX")
 _DISPUTED = {"disputed", "on hold"}
 
@@ -46,6 +67,29 @@ def invoice_status(file_open: int, opening: int, remaining: int) -> str:
     if remaining < opening:
         return "Partially Cleared"
     return "Uncleared"
+
+
+def overall_status(file_open: int, remaining: int) -> str:
+    """
+    Cumulative projected AR status (all runs): Open Amount at Import against the
+    projected remaining balance after earlier-run and this-run allocations.
+    Exact to the cent.  Projected: before ERP posting.
+    """
+    if file_open < 0:
+        return "Credit Balance"
+    if file_open == 0:
+        return "No Open Balance"
+    if remaining <= 0:
+        return "Fully Cleared"
+    if remaining < file_open:
+        return "Partially Cleared"
+    return "Uncleared"
+
+
+def _prior_allocation(file_open: int, reserved: int) -> str:
+    if reserved <= 0:
+        return ""
+    return "Full" if reserved >= file_open > 0 else "Partial"
 
 
 def _posting_status(rows: pd.DataFrame) -> str:
@@ -89,7 +133,8 @@ def invoice_view(ar: pd.DataFrame, aging_detail: pd.DataFrame | None = None,
     columns = ["Invoice Number", "ERP Customer ID", "Customer Name", "Invoice Date", "Due Date", "Currency",
                "Original Invoice Amount", "Open Amount at Import", "Previously Allocated (Ledger)",
                "Opening Balance (This Run)", "Cash Applied (This Run)", "Authorized Adjustments (This Run)",
-               "Projected Remaining Balance", "Credit Balance", "AR Status (Projected)", "Disputed / On Hold",
+               "Projected Remaining Balance", "Credit Balance", "AR Status (Projected)", "AR Status (Overall)",
+               "Prior Allocation", "Disputed / On Hold",
                "Proposed Cash (Ledger)", "Confirmed Cash - Not Posted (Ledger)", "Posted Cash (ERP)",
                "Confirmed Non-cash - Not Posted (Ledger)", "Posted Non-cash (ERP)", "Posting Status",
                "Aging Bucket", "Related Receipt IDs"]
@@ -127,8 +172,10 @@ def invoice_view(ar: pd.DataFrame, aging_detail: pd.DataFrame | None = None,
             "Projected Remaining Balance": int(b["remaining"]),
             "Credit Balance": int(b["credit"]),
             "AR Status (Projected)": invoice_status(int(b["file_open"]), int(b["opening"]), int(b["remaining"])),
+            "AR Status (Overall)": overall_status(int(b["file_open"]), int(b["remaining"])),
+            "Prior Allocation": _prior_allocation(int(b["file_open"]), int(b["reserved"])),
             "Disputed / On Hold": "Yes" if disputed else "",
-            **{k: led.get(k, 0) for k in columns[16:21]},
+            **{k: led.get(k, 0) for k in _LEDGER_COLUMNS},
             "Posting Status": led.get("Posting Status", "Not Confirmed"),
             "Aging Bucket": buckets.get((number.upper(), currency), ""),
             "Related Receipt IDs": ", ".join(sorted(receipts)),
@@ -178,6 +225,63 @@ def invoice_summary(view: pd.DataFrame) -> pd.DataFrame:
             "Previously Allocated Amount": int(prior["Previously Allocated (Ledger)"].sum()),
             "Credit Balance Invoices": len(credit),
             "Credit Balance Amount": int(credit["Credit Balance"].sum()),
-            **{k: int(group[k].sum()) for k in columns[15:]},
+            **{k: int(group[k].sum()) for k in _LEDGER_COLUMNS},
+        })
+    return pd.DataFrame(out, columns=columns)
+
+
+def overall_summary(view: pd.DataFrame) -> pd.DataFrame:
+    """
+    Per currency, all runs (cumulative, projected before ERP posting).
+
+    * Status counts use ``AR Status (Overall)`` and add up to Total Invoices.
+    * ``Invoices with Prior Allocation`` overlaps the status counts (an invoice
+      partly allocated by an earlier run can be Partially or Fully Cleared now);
+      it is never added to them.
+    * Scope for the rates: invoices with a positive Open Amount at Import.
+      Count rate = Overall Fully Cleared / scope; amount rate = (prior
+      allocations + this-run cash + authorized adjustments) / Open AR at import.
+      A zero denominator gives None ("Not Applicable").
+    * ``Tie-out Difference`` = Open AR at import - prior allocations - this-run
+      cash - adjustments - remaining AR, over the scope; it must be 0 (no
+      double-counted or missing balance).
+    """
+    columns = ["Currency", "Total Invoices", "Overall Fully Cleared", "Overall Partially Cleared",
+               "Overall Uncleared", "Credit Balance Invoices", "No Open Balance Invoices",
+               "Invoices with Prior Allocation", "Previously Fully Allocated", "Open AR at Import",
+               "Previously Allocated Amount", "Cash Applied (This Run)", "Authorized Adjustments (This Run)",
+               "Overall Remaining AR", "Overall Count Clearance Rate", "Overall Amount Clearance Rate",
+               "Tie-out Difference", *_LEDGER_COLUMNS]
+    if view is None or view.empty:
+        return pd.DataFrame(columns=columns)
+    out = []
+    for currency, group in view.groupby("Currency", sort=True):
+        status = group["AR Status (Overall)"]
+        scope = group[group["Open Amount at Import"] > 0]
+        open_ar = int(scope["Open Amount at Import"].sum())
+        prior = int(scope["Previously Allocated (Ledger)"].sum())
+        cash = int(scope["Cash Applied (This Run)"].sum())
+        adjustments = int(scope["Authorized Adjustments (This Run)"].sum())
+        remaining = int(scope["Projected Remaining Balance"].sum())
+        fully = int((scope["AR Status (Overall)"] == "Fully Cleared").sum())
+        out.append({
+            "Currency": currency,
+            "Total Invoices": len(group),
+            "Overall Fully Cleared": int((status == "Fully Cleared").sum()),
+            "Overall Partially Cleared": int((status == "Partially Cleared").sum()),
+            "Overall Uncleared": int((status == "Uncleared").sum()),
+            "Credit Balance Invoices": int((status == "Credit Balance").sum()),
+            "No Open Balance Invoices": int((status == "No Open Balance").sum()),
+            "Invoices with Prior Allocation": int((group["Prior Allocation"] != "").sum()),
+            "Previously Fully Allocated": int((group["Prior Allocation"] == "Full").sum()),
+            "Open AR at Import": open_ar,
+            "Previously Allocated Amount": prior,
+            "Cash Applied (This Run)": cash,
+            "Authorized Adjustments (This Run)": adjustments,
+            "Overall Remaining AR": remaining,
+            "Overall Count Clearance Rate": rate(fully, len(scope)),
+            "Overall Amount Clearance Rate": rate(prior + cash + adjustments, open_ar),
+            "Tie-out Difference": open_ar - prior - cash - adjustments - remaining,
+            **{k: int(group[k].sum()) for k in _LEDGER_COLUMNS},
         })
     return pd.DataFrame(out, columns=columns)
