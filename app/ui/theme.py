@@ -54,7 +54,7 @@ _TONE_WORDS = {
     "success": (
         "PASS", "PASSED", "COMPLETED", "FULLY MATCHED", "APPROVED", "VERIFIED", "ELIGIBLE FOR APPROVAL",
         "PARSED", "AUTHORIZED", "VALID", "ALLOCATIONS STATED", "POSTED", "AUTO-MATCHED", "MANUALLY CONFIRMED",
-        "RECOGNISED", "FULLY CLEARED", "AVAILABLE",
+        "RECOGNISED", "FULLY CLEARED", "AVAILABLE", "YES",
     ),
     "warning": (
         "WARNING", "PASSED WITH WARNINGS", "PENDING", "PENDING REVIEW", "PARTIALLY MATCHED", "MEDIUM",
@@ -63,7 +63,7 @@ _TONE_WORDS = {
         "PARTIALLY CLEARED", "PARTIALLY POSTED", "PROPOSED ONLY",
     ),
     "danger": (
-        "FAIL", "FAILED", "HIGH", "UNMATCHED", "REJECTED", "BLOCKED BY FINANCIAL POLICY", "HOLD / ESCALATE",
+        "FAIL", "FAILED", "HIGH", "NO", "UNMATCHED", "REJECTED", "BLOCKED BY FINANCIAL POLICY", "HOLD / ESCALATE",
         "UNREADABLE", "UNAUTHORIZED", "INVALID", "POSTING FAILED", "POSTING_FAILED", "MISSING",
     ),
     "info": (
@@ -215,6 +215,16 @@ div[data-testid="stExpander"] details {{ border-color:{BORDER}; border-radius:va
 div[data-testid="stExpander"] summary p {{ font-size:0.84rem; font-weight:550; color:{TEXT}; }}
 div[data-testid="stAlert"] {{ border-radius:var(--radius); }}
 div[data-testid="stMetricValue"] {{ font-variant-numeric:tabular-nums; }}
+
+/* Detail headers (investigation, posting) */
+.eyebrow {{ font-size:0.7rem; color:{MUTED}; font-weight:500; text-transform:uppercase; letter-spacing:0.05em; }}
+.fig-lg {{ font-size:1.3rem; font-weight:650; color:{INK}; font-variant-numeric:tabular-nums; letter-spacing:-0.01em; }}
+.fig-md {{ font-size:1.15rem; font-weight:600; color:{INK}; font-variant-numeric:tabular-nums; }}
+.fig-sm {{ font-size:0.9rem; font-weight:550; color:{TEXT}; margin-top:2px; }}
+.decision-bar {{ display:flex; flex-wrap:wrap; gap:24px; align-items:center; margin-top:12px; padding-top:12px;
+  border-top:1px solid {BORDER}; font-size:0.84rem; color:{TEXT}; }}
+.decision-bar .eyebrow {{ margin-right:6px; }}
+.decision-bar .grow {{ flex:1 1 280px; }}
 
 /* Data Import */
 .imp-scope {{ display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:16px; background:{CARD};

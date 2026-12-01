@@ -27,14 +27,14 @@ for warning in scope.warnings:
 st.write("")
 
 counts = matrix["Status"].value_counts().to_dict()
-cards = st.columns(5)
-items = [("Overall Control Status", model.control_status), ("Controls Passed", fmt.count(counts.get("PASS", 0))),
-         ("Controls Failed", fmt.count(counts.get("FAIL", 0))), ("Warnings", fmt.count(counts.get("WARNING", 0))),
-         ("Currencies Evaluated", fmt.count(matrix.loc[matrix["Currency"] != "All", "Currency"].nunique()))]
-for col, (label, value) in zip(cards, items):
-    with col:
-        c.kpi(label, value)
-st.write("")
+st.markdown(f"<span class='eyebrow'>Overall Control Status</span> &nbsp;{c.badge(model.control_status)}",
+            unsafe_allow_html=True)
+c.stat_row([
+    ("Controls Passed", int(counts.get("PASS", 0))),
+    ("Controls Failed", int(counts.get("FAIL", 0)), "danger"),
+    ("Warnings", int(counts.get("WARNING", 0)), "warning"),
+    ("Currencies Evaluated", int(matrix.loc[matrix["Currency"] != "All", "Currency"].nunique())),
+])
 
 with st.container(border=True):
     st.markdown("### Control Matrix")
