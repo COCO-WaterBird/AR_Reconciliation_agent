@@ -57,22 +57,29 @@ status = detail.status_row
 exc = model.exceptions
 exc_row = exc.loc[exc["Bank Receipt ID"] == txn].iloc[0] if not exc.empty and (exc["Bank Receipt ID"] == txn).any() else None
 
-# --- Transaction header ----------------------------------------------------------------------
+# --- Transaction header: identity, amount, exception, then the current decision state -------------
 with st.container(border=True):
-    h = st.columns([2.2, 1.2, 1.2, 1.2, 1.2])
-    h[0].markdown(f"<div class='muted'>TRANSACTION</div><div style='font-size:1.35rem;font-weight:720'>{fmt.esc(txn)}</div>"
-                  f"<div>{fmt.esc(bank.get('Customer Name'))} · {fmt.esc(fmt.text(bank.get('ERP Customer ID'), 'No Customer ID'))}</div>",
-                  unsafe_allow_html=True)
-    h[1].markdown(f"<div class='muted'>RECEIPT AMOUNT</div><div style='font-size:1.2rem;font-weight:700'>"
+    h = st.columns([2.2, 1.2, 1.4, 1, 1.2])
+    h[0].markdown(f"<div class='eyebrow'>Transaction</div><div class='fig-lg'>{fmt.esc(txn)}</div>"
+                  f"<div class='muted'>{fmt.esc(bank.get('Customer Name'))} · "
+                  f"{fmt.esc(fmt.text(bank.get('ERP Customer ID'), 'No Customer ID'))}</div>", unsafe_allow_html=True)
+    h[1].markdown(f"<div class='eyebrow'>Receipt Amount</div><div class='fig-md'>"
                   f"{fmt.esc(fmt.money(bank.get('Gross Receipt Amount'), cur))}</div>"
                   f"<div class='muted'>{fmt.esc(fmt.day(bank.get('Value Date')))}</div>", unsafe_allow_html=True)
-    h[2].markdown(f"<div class='muted'>EXCEPTION TYPE</div><div style='font-weight:650'>"
+    h[2].markdown(f"<div class='eyebrow'>Exception Type</div><div class='fig-sm'>"
                   f"{fmt.esc(exc_row['Exception Category'] if exc_row is not None else fmt.text(bank.get('Memo Scenario')))}</div>",
                   unsafe_allow_html=True)
-    h[3].markdown(f"<div class='muted'>PRIORITY</div>{c.badge(exc_row['Priority'] if exc_row is not None else 'Not Available')}",
+    h[3].markdown(f"<div class='eyebrow'>Priority</div>{c.badge(exc_row['Priority'] if exc_row is not None else 'Not Available')}",
                   unsafe_allow_html=True)
-    h[4].markdown(f"<div class='muted'>REVIEW STATUS</div>{c.badge(status['Review Status'] if status is not None else 'Not Available')}",
+    h[4].markdown(f"<div class='eyebrow'>Review Status</div>{c.badge(status['Review Status'] if status is not None else 'Not Available')}",
                   unsafe_allow_html=True)
+    # The deterministic policy outcome (a verified result, not an AI opinion) and the next step.
+    st.markdown(
+        f"<div class='decision-bar'><span><span class='eyebrow'>Financial Validation</span> "
+        f"{c.badge(policy.final_decision)}</span>"
+        f"<span><span class='eyebrow'>Execution Allowed</span> {c.badge('Yes' if policy.execution_allowed else 'No')}</span>"
+        f"<span class='grow'><span class='eyebrow'>Required Next Action</span> {fmt.esc(policy.required_action)}</span></div>",
+        unsafe_allow_html=True)
 
 # --- Bank transaction and candidate invoices ---------------------------------------------------
 left, right = st.columns([4, 7])
@@ -252,8 +259,9 @@ if balance is not None:
             st.rerun()
 
 # --- Evidence / AI / Validation / Review in tabs -----------------------------------------------
-tab_ai, tab_evidence, tab_policy, tab_review = st.tabs(
-    ["AI Investigation", "Supporting Evidence", "Financial Validation & Decision", "Human Review"])
+# Workflow order: evidence (facts) -> AI analysis (unverified) -> deterministic validation -> human authorization.
+tab_evidence, tab_ai, tab_policy, tab_review = st.tabs(
+    ["1 · Supporting Evidence", "2 · AI Investigation", "3 · Financial Validation", "4 · Authorization & Review"])
 
 with tab_evidence:
     ev = detail.evidence
@@ -325,6 +333,8 @@ with tab_ai:
         if source.startswith("Deterministic"):
             st.caption("This analysis was produced by deterministic rules, not by a language model."
                        + (" Supporting documents were read by the deterministic extractor." if detail.evidence.documents else ""))
+        st.caption("CONFIRMED = read from the bank file, the ERP or a verified document. AI-GENERATED = a model or "
+                   "rule inference that the financial policy validates and a reviewer must approve.")
         a, b = st.columns(2)
         with a:
             c.labeled("Confirmed Facts", "fact")
@@ -351,7 +361,7 @@ with tab_ai:
             ])
             st.markdown("**AI Inference**")
             st.markdown(f"<div class='muted'>{fmt.esc(fmt.text(review.get('AI Explanation')))}</div>", unsafe_allow_html=True)
-        st.markdown("**Candidate Resolution**")
+        c.labeled("Proposed Resolution (unconfirmed until approved)", "ai")
         c.kv([
             ("Proposed Allocations", fmt.text(review.get("Proposed Allocations"), "")
              or (f"{review.get('Proposed Invoice Numbers')}: {fmt.money(review.get('Proposed Applied Amount'), cur)}"
@@ -367,7 +377,8 @@ with tab_ai:
                 st.markdown("\n".join(f"- {fmt.esc(x)}" for x in missing), unsafe_allow_html=True)
 
 with tab_policy:
-    st.markdown("**Deterministic financial rules take precedence over AI recommendations.**")
+    c.labeled("Deterministic Policy Rules", "fact")
+    st.caption("Deterministic financial rules take precedence over AI recommendations.")
     table = pd.DataFrame([{"Rule ID": r.rule_id, "Financial Control": r.control, "Result": r.result,
                            "Severity": r.severity, "Explanation": r.explanation} for r in policy.rules])
     c.html_table(table, badge_cols=["Result"], widths={"Rule ID": "8%", "Financial Control": "19%",

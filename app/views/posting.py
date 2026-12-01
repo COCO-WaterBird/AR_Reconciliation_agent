@@ -21,7 +21,17 @@ layout.header("Posting", "Post confirmed allocations to the mock ERP in batches;
 c.callout("Mock ERP: a local sub-ledger that simulates cash application. No real ERP, bank or GL is connected. "
           "Cash Receipt Posting (Dr Cash / Cr Payment Clearing) happens once per receipt; Cash Application "
           "(Dr Payment Clearing / Cr AR) never re-creates the receipt.", "warn")
-st.write("")
+
+# Posting position across runs, from the business ledger (amounts per currency, never combined).
+_queue, _receipts = services.posting_queue(), services.ledger_receipts()
+_ready = _queue.groupby("Currency")["Amount"].sum() if not _queue.empty else pd.Series(dtype=float)
+c.stat_row([
+    ("Allocations in Queue (Ready or Failed)", len(_queue)),
+    ("Queue Amount", " · ".join(fmt.money(v, cur) for cur, v in _ready.items()) or "None"),
+    ("Receipts Posted", int((_receipts["Posting Status"] == "Posted").sum()) if not _receipts.empty else 0),
+    ("Receipts Failed", int((_receipts["Posting Status"] == "Posting Failed").sum()) if not _receipts.empty else 0,
+     "danger"),
+])
 
 queue_tab, history_tab, erp_tab = st.tabs(["Posting Queue", "Posting History", "Mock ERP"])
 
@@ -37,6 +47,8 @@ with queue_tab:
         edited = st.data_editor(view, hide_index=True, use_container_width=True, key="posting_select",
                                 disabled=[col for col in view.columns if col != "Post"],
                                 column_config={"Amount": c.money_col("Amount"),
+                                               "Allocation ID": c.text_col("Allocation ID", pinned=True),
+                                               "Method": c.text_col("Method", width="large"),
                                                "Post": st.column_config.CheckboxColumn("Post", width="small")})
         chosen = edited.loc[edited["Post"], "Allocation ID"].tolist()
         totals = edited.loc[edited["Post"]].groupby("Currency")["Amount"].sum()
