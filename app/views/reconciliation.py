@@ -125,6 +125,14 @@ with bank_tab:
         with st.container(border=True):
             top = st.columns([4, 1])
             top[0].markdown(f"### {fmt.esc(txn)} — {fmt.esc(bank.get('Customer Name'))}", unsafe_allow_html=True)
+            sr = detail.status_row
+            # Matching, review and posting are independent statuses: shown side by side, never merged.
+            top[0].markdown(" &nbsp; ".join(
+                f"<span class='muted'>{label}</span> {c.badge(value)}" for label, value in (
+                    ("Match", sr["Match Status"] if sr is not None else "Not Available"),
+                    ("Review", sr["Review Status"] if sr is not None else "Not Available"),
+                    ("Posting", fmt.text(display.iloc[rows[0]].get("Posting Status"), "Not Ready")))),
+                unsafe_allow_html=True)
             if detail.status_row is not None and detail.status_row["Match Status"] in {"Unmatched", "Partially Matched", "Refund / Reversal"} \
                     or (detail.status_row is not None and detail.status_row["Review Status"] != "Not Required"):
                 if top[1].button("Open Investigation", type="primary", use_container_width=True):

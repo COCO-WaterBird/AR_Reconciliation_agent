@@ -1,19 +1,19 @@
 # Enterprise theme for the AR Intelligence review application.
 [theme]
 base = "light"
-primaryColor = "#287E86"
-backgroundColor = "#F5F7FA"
+primaryColor = "#3E4FCB"
+backgroundColor = "#F7F8FA"
 secondaryBackgroundColor = "#FFFFFF"
-textColor = "#1F2937"
+textColor = "#1D2939"
 font = "sans serif"
-borderColor = "#E2E8F0"
+borderColor = "#E4E7EC"
 showWidgetBorder = true
-baseRadius = "0.5rem"
+baseRadius = "0.375rem"
 
 [theme.sidebar]
-backgroundColor = "#17365D"
-textColor = "#E5EDF5"
-secondaryBackgroundColor = "#1F4675"
+backgroundColor = "#FFFFFF"
+textColor = "#344054"
+secondaryBackgroundColor = "#F9FAFB"
 
 [client]
 toolbarMode = "minimal"

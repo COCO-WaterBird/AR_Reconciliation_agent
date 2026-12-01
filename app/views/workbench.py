@@ -88,19 +88,14 @@ queue = pd.DataFrame({
 
 # --- Summary cards -------------------------------------------------------------------
 open_q = queue[queue["Review Status"] != "Approved"]
-cards = st.columns(6)
-stats = [
-    ("Total Exceptions", len(open_q)),
-    ("Pending Investigation", int((open_q["AI Investigation"] == "Not Analyzed").sum())),
-    ("Pending Review", int((open_q["Review Status"] == "Pending Review").sum())),
-    ("Pending Application", int((open_q["Review Status"] == "Approved - Not Yet Applied").sum())),
-    ("High Priority", int((open_q["Priority"] == "High").sum())),
+c.stat_row([
+    ("Open Exceptions", len(open_q)),
+    ("Pending Investigation", int((open_q["AI Investigation"] == "Not Analyzed").sum()), "warning"),
+    ("Pending Review", int((open_q["Review Status"] == "Pending Review").sum()), "warning"),
+    ("Pending Application", int((open_q["Review Status"] == "Approved - Not Yet Applied").sum()), "warning"),
+    ("High Priority", int((open_q["Priority"] == "High").sum()), "danger"),
     ("Resolved by Approval", int((queue["Review Status"] == "Approved").sum())),
-]
-for col, (label, value) in zip(cards, stats):
-    with col:
-        c.kpi(label, fmt.count(value))
-st.write("")
+])
 
 # --- Drill-down scope (from Management Attention) -----------------------------------
 drill = st.session_state.get("wb_drill")
@@ -137,7 +132,8 @@ with st.container(border=True):
     category = f1[2].selectbox("Exception Category", ["All"] + sorted(queue["Exception Category"].unique()), key="wb_category")
     priority = f1[3].selectbox("Priority", ["All", "High", "Medium", "Low"], key="wb_priority")
     sort = f1[4].selectbox("Sort By", ["Priority", "Unresolved Amount", "Receipt Date"], key="wb_sort")
-    f2 = st.columns([1.2, 1.4, 1.6, 1.4, 1.4])
+    more = st.expander("More filters: evidence, review, validation, AI investigation", expanded=False)
+    f2 = more.columns([1.2, 1.4, 1.6, 1.4, 1.4])
     evidence = f2[0].selectbox("Evidence", ["All", "Available", "Missing"], key="wb_evidence")
     review_f = f2[1].selectbox("Review Status", ["All"] + sorted(queue["Review Status"].unique()), key="wb_review")
     validation_f = f2[2].selectbox("Financial Validation", ["All"] + sorted(queue["Financial Validation"].unique()),
@@ -187,15 +183,24 @@ st.caption(
 display = frame
 event = st.dataframe(display, hide_index=True, use_container_width=True, height=440, on_select="rerun",
                      selection_mode="multi-row", key="wb_table", column_config={
+                         "Transaction ID": c.text_col("Transaction ID", pinned=True),
                          "Receipt Date": c.date_col("Receipt Date"),
                          "Receipt Amount": c.money_col("Receipt Amount"),
-                         "Priority": st.column_config.TextColumn(width="small"),
-                         "Currency": st.column_config.TextColumn(width="small"),
-                         "Unresolved Amount": c.money_col("Unresolved Amount", width="small"),
-                         "Required Action": st.column_config.TextColumn(width="large"),
-                         "Customer": st.column_config.TextColumn(width="medium"),
+                         "Priority": c.text_col("Priority", width="small"),
+                         "Currency": c.text_col("Currency", width="small"),
+                         "Unresolved Amount": c.money_col("Unresolved Amount"),
+                         "Customer": c.text_col("Customer"),
+                         "Exception Category": c.text_col("Exception Category"),
+                         "AI Investigation": c.text_col("AI Investigation"),
+                         "Financial Validation": c.text_col("Financial Validation"),
+                         "Review Status": c.text_col("Review Status"),
+                         "Required Action": c.text_col("Required Action", width="large"),
+                         "AI Candidate Invoices (Unconfirmed)": c.text_col("AI Candidate Invoices (Unconfirmed)",
+                                                                           width="large"),
                      })
 selected = [display.iloc[i]["Transaction ID"] for i in (event.selection.rows if event and event.selection else [])]
+st.caption(f"{len(selected)} selected. Select one row to open its investigation, or several to analyze them."
+           if selected else "Select a row to open its investigation, or several rows to analyze them.")
 
 actions = st.columns([1.3, 1.6, 1.6, 1.6, 1.4])
 open_clicked = actions[0].button("Open Investigation", type="primary", disabled=len(selected) != 1,
