@@ -105,3 +105,42 @@ def analysis(result_path, tmp_path_factory):
         result_path=out_file, backend_name="rules"
     )
     return review_df, log_df
+
+
+# ---------------------------------------------------------------------------
+# Infrastructure markers (pg, kafka): skipped unless an isolated test target
+# is configured.  An unsafe target (non-local host, non *_test database) is an
+# error, never a silent run.  See tests/infra.py.
+# ---------------------------------------------------------------------------
+
+def pytest_collection_modifyitems(config, items):
+    from tests.infra import UnsafeTestTarget, kafka_bootstrap, pg_dsn
+
+    try:
+        available = {"pg": pg_dsn() is not None, "kafka": kafka_bootstrap() is not None}
+    except UnsafeTestTarget as exc:
+        raise pytest.UsageError(f"Refusing to run: {exc}") from None
+    for item in items:
+        for marker, ready in available.items():
+            if marker in item.keywords and not ready:
+                item.add_marker(pytest.mark.skip(reason=f"{marker} test target not configured"))
+
+
+@pytest.fixture
+def pg_test_dsn() -> str:
+    from tests.infra import pg_dsn
+
+    dsn = pg_dsn()
+    if dsn is None:
+        pytest.skip("AR_TEST_PG_DSN is not set")
+    return dsn
+
+
+@pytest.fixture
+def kafka_test_bootstrap() -> str:
+    from tests.infra import kafka_bootstrap
+
+    bootstrap = kafka_bootstrap()
+    if bootstrap is None:
+        pytest.skip("AR_TEST_KAFKA_BOOTSTRAP is not set")
+    return bootstrap
