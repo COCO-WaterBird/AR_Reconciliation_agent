@@ -558,7 +558,26 @@ purpose, re-record the baseline and update the tables in
 
 `.github/workflows/ci.yml` runs the test suite, the offline LLM check, the
 full pipeline and the baseline comparison on every push and pull request, on
-Python 3.12 and 3.13.
+Python 3.12 and 3.13. A second job runs the tests marked `pg` and `kafka`
+against throwaway Postgres and Kafka service containers.
+
+### Local infrastructure (optional)
+
+`docker-compose.yml` starts Postgres 16 and a single-node Kafka for the
+[target architecture](docs/architecture/target_architecture.md) work. Nothing in
+the application uses them yet; the SQLite ledger stays the default.
+
+```bash
+# set PG_USER / PG_PASSWORD in .env first (see .env.example)
+docker compose up -d --wait
+python -m pip install -e ".[pg,kafka]"
+AR_TEST_PG_DSN=postgresql://<user>:<password>@localhost:5432/ar_test \
+AR_TEST_KAFKA_BOOTSTRAP=localhost:9092 python -m pytest -m "pg or kafka"
+```
+
+Tests marked `pg` or `kafka` are skipped unless those variables are set. The
+suite refuses to start when the database name does not end in `_test` or a host
+is not local, so it can never touch a development or real database.
 
 ---
 
