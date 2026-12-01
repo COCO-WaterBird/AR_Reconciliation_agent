@@ -7,7 +7,7 @@ from typing import Iterable
 import streamlit as st
 
 from app.ui.fmt import esc
-from app.ui.theme import STATUS_COLORS
+from app.ui.theme import NEUTRAL_BADGE, NEUTRAL_TONE, STATUS_COLORS, TONE_DOT
 
 
 def badge(status: str) -> str:
@@ -19,12 +19,14 @@ def badge(status: str) -> str:
         key = key.split(" (")[0]
     if key.startswith("NOT INTEGRATED"):
         key = "NOT INTEGRATED"
-    background, color = STATUS_COLORS.get(key, ("#E2E8F0", "#1F2937"))
-    return f'<span class="badge" style="background:{background};color:{color}">{esc(word or "Not Available")}</span>'
+    background, color = STATUS_COLORS.get(key, NEUTRAL_BADGE)
+    dot = TONE_DOT.get(key, NEUTRAL_TONE[0])
+    return (f'<span class="badge" style="background:{background};color:{color};--dot:{dot}">'
+            f'{esc(word or "Not Available")}</span>')
 
 
 def page_header(title: str, description: str, meta: dict[str, str] | None = None) -> None:
-    meta_html = "<br>".join(f"{esc(k)}: <b>{esc(v)}</b>" for k, v in (meta or {}).items())
+    meta_html = "".join(f"<span>{esc(k)}</span><b>{esc(v)}</b>" for k, v in (meta or {}).items())
     st.markdown(
         f'<div class="page-header"><div><div class="title">{esc(title)}</div>'
         f'<div class="desc">{esc(description)}</div></div><div class="meta">{meta_html}</div></div>',
@@ -40,7 +42,29 @@ def status_strip(items: Iterable[tuple[str, str]]) -> None:
     st.markdown(f'<div class="status-strip">{cells}</div>', unsafe_allow_html=True)
 
 
-def kpi(label: str, value: str | list[str], note: str = "") -> None:
+def section(title: str, subtitle: str = "") -> None:
+    """A section heading with an optional right-aligned subtitle (scope, basis)."""
+    st.markdown(f'<div class="section-title"><span class="t">{esc(title)}</span>'
+                f'<span class="s">{esc(subtitle)}</span></div>', unsafe_allow_html=True)
+
+
+def stat_row(items: Iterable[tuple[str, object, str]] | Iterable[tuple[str, object]]) -> None:
+    """
+    Compact counts in one bordered row, for figures that do not need a card.
+
+    Each item is (label, value) or (label, value, tone) where tone is "danger",
+    "warning" or "" - used only when the value is non-zero.
+    """
+    cells = []
+    for item in items:
+        label, value, tone = (tuple(item) + ("",))[:3]
+        shown = f"{value:,}" if isinstance(value, int) else str(value)
+        css = f"v {tone}" if tone and value not in (0, "0") else "v"
+        cells.append(f'<div class="stat"><div class="l">{esc(label)}</div><div class="{css}">{esc(shown)}</div></div>')
+    st.markdown(f'<div class="stat-row">{"".join(cells)}</div>', unsafe_allow_html=True)
+
+
+def kpi(label: str, value: str | list[str], note: str = "", primary: bool = False) -> None:
     if isinstance(value, list):
         body = "<br>".join(esc(v) for v in value) or "Not Available"
         css = "value small"
@@ -48,7 +72,7 @@ def kpi(label: str, value: str | list[str], note: str = "") -> None:
         body = esc(value)
         css = "value"
     st.markdown(
-        f'<div class="kpi"><div class="label">{esc(label)}</div><div class="{css}">{body}</div>'
+        f'<div class="kpi{" primary" if primary else ""}"><div class="label">{esc(label)}</div><div class="{css}">{body}</div>'
         f'<div class="note">{esc(note)}</div></div>',
         unsafe_allow_html=True,
     )
@@ -86,6 +110,10 @@ def count_col(label: str, **kwargs):
 
 def pct_col(label: str, **kwargs):
     return st.column_config.NumberColumn(label, format="percent", **kwargs)
+
+
+def text_col(label: str, width: str = "medium", **kwargs):
+    return st.column_config.TextColumn(label, width=width, **kwargs)
 
 
 def date_col(label: str, **kwargs):
