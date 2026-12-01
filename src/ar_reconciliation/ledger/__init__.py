@@ -13,6 +13,7 @@ from ar_reconciliation.ledger.store import (
     ReceiptBalance,
     default_ledger_path,
 )
+from ar_reconciliation.ledger.port import LedgerStore
 
 __all__ = [
     "KINDS",
@@ -22,6 +23,7 @@ __all__ = [
     "UNPOSTED_RESERVING",
     "Ledger",
     "LedgerError",
+    "LedgerStore",
     "ReceiptBalance",
     "default_ledger_path",
 ]

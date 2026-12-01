@@ -800,6 +800,13 @@ def ar_invoices() -> pd.DataFrame:
     return invoice_view(ar, model().aging_detail, allocations)
 
 
+_POSTING_LINE_COLUMNS = {
+    "batch_id": "Batch", "status": "Line Status", "erp_reference": "ERP Reference", "attempts": "Attempts",
+    "receipt_id": "Receipt", "kind": "Kind", "currency": "Currency", "amount_cents": "Amount",
+    "posting_key": "Posting Key", "updated_at": "Updated At",
+}
+
+
 def invoice_trace(invoice: str, receipts: list[str]) -> dict[str, pd.DataFrame]:
     """Audit trail of one invoice: ledger allocations, ERP posting lines and the receipts' approval records."""
     key = normalize_text(invoice).upper()  # the ledger's identity format (ledger.store._key)
@@ -807,12 +814,9 @@ def invoice_trace(invoice: str, receipts: list[str]) -> dict[str, pd.DataFrame]:
     if not allocations.empty:
         allocations = allocations[(allocations["Invoice"].astype(str).str.upper() == key)
                                   & (allocations["Kind"] != "FEE")]
-    postings = pd.DataFrame(ledger().query(
-        "SELECT l.batch_id AS 'Batch', l.status AS 'Line Status', l.erp_reference AS 'ERP Reference', "
-        "l.attempts AS 'Attempts', a.receipt_id AS 'Receipt', a.kind AS 'Kind', a.currency AS 'Currency', "
-        "a.amount_cents / 100.0 AS 'Amount', a.posting_key AS 'Posting Key', l.updated_at AS 'Updated At' "
-        "FROM posting_lines l JOIN allocations a USING (allocation_id) WHERE a.invoice_id = ? "
-        "ORDER BY l.updated_at", (key,)))
+    postings = pd.DataFrame(ledger().invoice_posting_lines(key), columns=list(_POSTING_LINE_COLUMNS))
+    postings["amount_cents"] = postings["amount_cents"] / 100.0
+    postings = postings.rename(columns=_POSTING_LINE_COLUMNS)
     records = sheets().get("Approval Records", pd.DataFrame())
     wanted = {normalize_key(r) for r in receipts}
     if not records.empty and "Bank Transaction ID" in records:

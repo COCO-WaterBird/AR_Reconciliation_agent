@@ -904,6 +904,13 @@ class Ledger:
             "SELECT l.*, a.receipt_id, a.invoice_id, a.kind, a.currency, a.amount_cents FROM posting_lines l "
             "JOIN allocations a USING (allocation_id) WHERE l.batch_id = ? ORDER BY l.line_id", (batch_id,))
 
+    def invoice_posting_lines(self, invoice: str) -> list[dict[str, Any]]:
+        """Every posting line of one invoice's allocations, oldest change first."""
+        return self.query(
+            "SELECT l.batch_id, l.status, l.erp_reference, l.attempts, a.receipt_id, a.kind, a.currency, "
+            "a.amount_cents, a.posting_key, l.updated_at FROM posting_lines l JOIN allocations a USING (allocation_id) "
+            "WHERE a.invoice_id = ? ORDER BY l.updated_at", (_key(invoice),))
+
 
 def _matching_status(balance: ReceiptBalance, statuses: list[str], sources: set[str]) -> str:
     if "PROPOSED" in statuses and balance.confirmed + balance.posted == 0:
