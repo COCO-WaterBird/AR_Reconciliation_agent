@@ -280,8 +280,8 @@ class Ledger:
                 version = str(rules.get("version", ""))
                 clean = {k: v for k, v in rules.items() if k != "_source"}
                 con.execute(
-                    "INSERT OR IGNORE INTO rule_versions (version, sha256, recorded_at, author, config_json) "
-                    "VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO rule_versions (version, sha256, recorded_at, author, config_json) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (version) DO NOTHING",
                     (version, _sha(json.dumps(clean, sort_keys=True)), _now(), str(rules.get("saved_by", "")),
                      json.dumps(clean, sort_keys=True)))
             con.execute(
@@ -896,7 +896,9 @@ class Ledger:
 
     def batches(self) -> list[dict[str, Any]]:
         return self.query(
-            "SELECT b.*, COUNT(l.line_id) AS lines, SUM(l.status = 'POSTED') AS posted, SUM(l.status = 'FAILED') AS failed "
+            "SELECT b.*, COUNT(l.line_id) AS lines, "
+            "SUM(CASE WHEN l.status = 'POSTED' THEN 1 ELSE 0 END) AS posted, "
+            "SUM(CASE WHEN l.status = 'FAILED' THEN 1 ELSE 0 END) AS failed "
             "FROM posting_batches b LEFT JOIN posting_lines l USING (batch_id) GROUP BY b.batch_id ORDER BY b.created_at DESC")
 
     def batch_lines(self, batch_id: str) -> list[dict[str, Any]]:

@@ -27,9 +27,10 @@ dev = ["pytest>=8.0"]
 evidence = ["pypdf>=4.0"]
 # The single-page review UI (app/review_app.py).
 ui = ["streamlit>=1.50", "plotly>=5.0"]
-# Local infrastructure clients (docker-compose.yml).  Only the integration
-# tests marked `pg` / `kafka` use them for now.
-pg = ["psycopg[binary]>=3.2"]
+# Local infrastructure clients (docker-compose.yml).  `pg` is the optional
+# PostgreSQL ledger (ledger/postgres.py) and its Alembic migrations
+# (ar_reconciliation.db); `kafka` is only used by the integration tests so far.
+pg = ["psycopg[binary]>=3.2", "alembic>=1.13", "sqlalchemy>=2.0"]
 kafka = ["confluent-kafka>=2.6"]
 # Optional read-only Gmail sync of payment emails.
 gmail = ["google-api-python-client>=2.0", "google-auth-oauthlib>=1.0"]
@@ -44,6 +45,10 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# Alembic migration scripts are loaded from files, not imported as a package.
+"ar_reconciliation.db" = ["migrations/*.py", "migrations/*.mako", "migrations/versions/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

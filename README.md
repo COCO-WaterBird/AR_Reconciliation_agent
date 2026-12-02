@@ -579,6 +579,16 @@ Tests marked `pg` or `kafka` are skipped unless those variables are set. The
 suite refuses to start when the database name does not end in `_test` or a host
 is not local, so it can never touch a development or real database.
 
+**PostgreSQL business ledger (Phase 3, not yet used by the app).**
+`ar_reconciliation.ledger.postgres.PostgresLedger` runs the same ledger code as
+the SQLite `Ledger` on a PostgreSQL schema created by Alembic
+(`AR_PG_DSN=... python -m ar_reconciliation.db upgrade --schema ar`). Commit-time
+triggers re-check receipt and invoice balances, keep posted allocations
+unchanged and refuse deletes. The ledger contract suite and an engine parity
+test (`tests/test_postgres_ledger.py`) run against both stores. The review
+application and the scripts keep using SQLite until decisions and the audit
+trail move to PostgreSQL as well (Phase 5).
+
 ---
 
 ## Workflow

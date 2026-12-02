@@ -144,3 +144,30 @@ def kafka_test_bootstrap() -> str:
     if bootstrap is None:
         pytest.skip("AR_TEST_KAFKA_BOOTSTRAP is not set")
     return bootstrap
+
+
+@pytest.fixture
+def pg_ledger_factory(pg_test_dsn):
+    """
+    Build PostgresLedger stores, each in its own freshly migrated schema of
+    the isolated *_test database; every schema is dropped at teardown.
+    """
+    import uuid
+
+    psycopg = pytest.importorskip("psycopg")
+    pytest.importorskip("alembic")
+    from ar_reconciliation.db import upgrade
+    from ar_reconciliation.ledger.postgres import PostgresLedger
+
+    created: list[str] = []
+
+    def make():
+        schema = f"t_{uuid.uuid4().hex[:12]}"
+        created.append(schema)
+        upgrade(pg_test_dsn, schema)
+        return PostgresLedger(pg_test_dsn, schema)
+
+    yield make
+    with psycopg.connect(pg_test_dsn, autocommit=True) as con:
+        for schema in created:
+            con.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')

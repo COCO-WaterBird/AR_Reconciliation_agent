@@ -1,10 +1,10 @@
 """
 The ledger contract: what every LedgerStore implementation must do.
 
-Every test runs once per implementation in ``IMPLEMENTATIONS``.  Today that is
-the SQLite ``Ledger`` (the reference); the PostgreSQL store
-(docs/architecture/target_architecture.md, Phase 3) is added to the same list
-and must pass unchanged.  The tests pin the ledger's *current* behaviour: they
+Every test runs once per implementation in ``IMPLEMENTATIONS``: the SQLite
+``Ledger`` (the reference) and ``PostgresLedger`` (Phase 3 of
+docs/architecture/target_architecture.md, marked ``pg``: it runs only against
+the isolated test database).  Both must pass unchanged.  The tests pin the ledger's *current* behaviour: they
 add coverage, they do not change any rule.
 
 Synthetic data, temporary ledgers and a temporary Mock ERP only.
@@ -23,13 +23,16 @@ from ar_reconciliation.erp import MockERP
 from ar_reconciliation.ledger import Ledger, LedgerError, LedgerStore
 
 IMPLEMENTATIONS: dict[str, Callable] = {
-    "sqlite": lambda tmp_path: Ledger(tmp_path / "ledger.db"),
+    "sqlite": lambda request, tmp_path: Ledger(tmp_path / "ledger.db"),
+    # Each test gets its own migrated schema in the isolated *_test database
+    # (tests/conftest.py::pg_ledger_factory); skipped without AR_TEST_PG_DSN.
+    "postgres": lambda request, tmp_path: request.getfixturevalue("pg_ledger_factory")(),
 }
 
 
-@pytest.fixture(params=sorted(IMPLEMENTATIONS))
+@pytest.fixture(params=[pytest.param("sqlite"), pytest.param("postgres", marks=pytest.mark.pg)])
 def store(request, tmp_path) -> LedgerStore:
-    return IMPLEMENTATIONS[request.param](tmp_path)
+    return IMPLEMENTATIONS[request.param](request, tmp_path)
 
 
 @pytest.fixture
@@ -473,3 +476,53 @@ def test_a_second_run_of_the_same_files_allocates_nothing_twice(store, tmp_path)
     for row in store.receipt_rows():
         balance = store.receipt_balance(row["receipt_id"])
         assert balance.available >= 0
+
+
+# ---------------------------------------------------------------------------
+# Edge cases every store must handle the same way
+# ---------------------------------------------------------------------------
+
+def test_a_reservation_made_before_a_lower_ar_balance_still_posts_and_can_be_withdrawn(store, erp):
+    """
+    A newer AR file can lower an invoice below what is already reserved (the
+    ERP moved on).  Moving that reservation through posting changes no balance,
+    so it must not be blocked; withdrawing it must not be blocked either.
+    """
+    run_id, bank_df, _, _ = seed(store, [receipt("B1", 1000), receipt("B2", 300)], [invoice("INV-1", 1000)])
+    store.record_run(run_id, bank_df, [cash("B1", "INV-1", 1000)])
+    store.refresh_ready()
+    seed(store, [], [invoice("INV-1", 400)])                     # lower balance from a newer file
+    assert store.invoice_remaining("INV-1") == -600
+    [allocation] = store.allocations("B1")
+    batch = store.create_batch([allocation["allocation_id"]], "Poster")
+    assert store.post_batch(batch, erp_with(erp, ("INV-1", 1000, "USD")))["posted"] == 1
+    assert store.allocations("B1")[0]["status"] == "POSTED"
+    with pytest.raises(LedgerError):                            # a new reservation is still refused
+        store.record_review("B2", [{"invoice": "INV-1", "amount": 300}], "Reviewer", "AI_APPROVED")
+
+
+def test_concurrent_reviews_of_one_receipt_allocate_it_once(store):
+    """Two reviewers confirm the same receipt at the same moment: exactly one write wins."""
+    import threading
+
+    seed(store, [receipt("B1", 1000)], [invoice("INV-1", 1000), invoice("INV-2", 1000)])
+    barrier = threading.Barrier(2)
+    outcomes: list[str] = []
+
+    def review(invoice_id):
+        barrier.wait()
+        try:
+            store.record_review("B1", [{"invoice": invoice_id, "amount": 1000}], f"Reviewer {invoice_id}",
+                                "AI_APPROVED")
+            outcomes.append("stored")
+        except LedgerError:
+            outcomes.append("refused")
+
+    threads = [threading.Thread(target=review, args=(i,)) for i in ("INV-1", "INV-2")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert sorted(outcomes) == ["refused", "stored"]
+    assert store.receipt_balance("B1").available == 0
+    assert len(store.allocations("B1", ["CONFIRMED"])) == 1
